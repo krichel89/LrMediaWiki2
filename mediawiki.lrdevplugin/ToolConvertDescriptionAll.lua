@@ -31,6 +31,8 @@ local LrFunctionContext = import 'LrFunctionContext'
 local LrTasks = import 'LrTasks'
 local LrView = import 'LrView'
 
+local MediaWikiUtils = require 'MediaWikiUtils'
+
 --------------------------------------------------------------------------------
 -- Pure helpers
 --------------------------------------------------------------------------------
@@ -222,7 +224,7 @@ LrFunctionContext.callWithContext('LrMediaWikiConvertDescriptionAll', function(c
 
 	LrTasks.startAsyncTask(function()
 		local changedCount, conflictCount = 0, 0
-		catalog:withWriteAccessDo('LrMediaWiki: Beschreibung konvertieren', function()
+		MediaWikiUtils.writeCatalog(catalog, 'LrMediaWiki: Beschreibung konvertieren', function()
 			for _, photo in ipairs(photos) do
 				local fieldEn = photo:getPropertyForPlugin(_PLUGIN, 'description_en') or ''
 				local fieldDe = photo:getPropertyForPlugin(_PLUGIN, 'description_de') or ''

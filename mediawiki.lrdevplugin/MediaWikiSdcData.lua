@@ -137,7 +137,7 @@ local function pathToFileUrl(path)
 	return 'file://' .. p
 end
 
--- Describes a result in one German sentence, for the confirmation dialog.
+-- Describes a result in one sentence, for the confirmation dialog.
 local function describeResult(result)
 	local qids = 0
 	for token in tostring(result.depicts or ''):gmatch('[^,;]+') do
@@ -151,9 +151,8 @@ local function describeResult(result)
 	for token in tostring(result.categories or ''):gmatch('[^;]+') do
 		if trim(token) ~= '' then cats = cats + 1 end
 	end
-	return tostring(qids) .. ' Nummer(n) bei Depicts, '
-		.. tostring(caps) .. ' Bildunterschrift(en), '
-		.. tostring(cats) .. ' Kategorie(n).'
+	return LOC("$$$/LrMediaWiki/Editor/ResultSummary=Depicts: ^1, captions: ^2, categories: ^3.",
+		tostring(qids), tostring(caps), tostring(cats))
 end
 
 -- A 32 character hexadecimal session token. Deliberately built from
@@ -304,6 +303,77 @@ MediaWikiSdcData.effectiveSdcValue = effectiveSdcValue
 MediaWikiSdcData.parseDescriptionAll = parseDescriptionAll
 MediaWikiSdcData.injectPayload = injectPayload
 MediaWikiSdcData.pathToFileUrl = pathToFileUrl
+-- Builds the text of description_all, line for line like buildWikitext() in
+-- the editor page. Pure.
+local function composeRaw(v)
+	local lines, done = {}, {}
+	local captions = v.captions or {}
+	local function caption(lang)
+		if not done[lang] and filled(captions[lang]) then
+			lines[#lines + 1] = 'caption_' .. lang .. '=' .. trim(captions[lang])
+		end
+		done[lang] = true
+	end
+	for _, lang in ipairs({ 'de', 'en', 'fr', 'it' }) do caption(lang) end
+	local others = {}
+	for lang in pairs(captions) do
+		if not done[lang] then others[#others + 1] = lang end
+	end
+	table.sort(others)
+	for _, lang in ipairs(others) do caption(lang) end
+	for token in tostring(v.depicts or ''):gmatch('[^;]+') do
+		if filled(token) then lines[#lines + 1] = 'depicts=' .. trim(token) end
+	end
+	if filled(v.createdDuring) then lines[#lines + 1] = 'created_during=' .. trim(v.createdDuring) end
+	if filled(v.eventTemplate) then lines[#lines + 1] = 'event_template=' .. trim(v.eventTemplate) end
+	if filled(v.gallery) then lines[#lines + 1] = 'gallery=' .. trim(v.gallery) end
+	if #lines > 0 then table.insert(lines, 1, MediaWikiSdcData.HEAD_SDC) end
+	local free = trim(v.freetext)
+	if free ~= '' then
+		if #lines > 0 then lines[#lines + 1] = '' end
+		lines[#lines + 1] = MediaWikiSdcData.HEAD_WIKI
+		lines[#lines + 1] = free
+	end
+	return table.concat(lines, '\n')
+end
+
+-- "To all selected photos": what one of the OTHER photos gets. A field left
+-- empty in the editor changes nothing there - the photo keeps its own value
+-- (captions: language by language). own = the photo's current plug-in fields.
+-- Pure. Returns the fields to write.
+local function mergeForOther(result, own)
+	local captions, depicts, createdDuring, freetext, eventTemplate, gallery =
+		MediaWikiSdcData.parseDescriptionAll(own.description_all)
+	if filled(own.caption_en) and not filled(captions.en) then captions.en = own.caption_en end
+	local function pick(new, old)
+		if filled(new) then return trim(new) end
+		return trim(old)
+	end
+	if type(result.captions) == 'table' then
+		for lang, text in pairs(result.captions) do
+			if filled(text) then captions[tostring(lang):lower()] = trim(text) end
+		end
+	end
+	local v = {
+		captions = captions,
+		depicts = pick(result.depicts, effectiveSdcValue(own.depicts, depicts)),
+		createdDuring = pick(result.createdDuring, effectiveSdcValue(own.created_during, createdDuring)),
+		freetext = pick(result.freetext, freetext),
+		eventTemplate = pick(result.eventTemplate, eventTemplate),
+		gallery = pick(result.gallery, gallery),
+	}
+	return {
+		description_all = composeRaw(v),
+		categories = pick(result.categories, own.categories),
+		depicts = v.depicts,
+		created_during = v.createdDuring,
+		caption_en = trim(captions.en),
+	}
+end
+
+MediaWikiSdcData.composeRaw = composeRaw
+MediaWikiSdcData.mergeForOther = mergeForOther
+
 -- Entscheidet REIN, ob und auf wie viele Fotos geschrieben wird. Getrennt
 -- von jedem Katalogzugriff, damit die Regel ausserhalb von Lightroom
 -- geprueft werden kann.
@@ -676,26 +746,35 @@ function MediaWikiSdcData.applyResult(catalog, photos, result)
 	local caps = result.captions
 	local captionEn = type(caps) == 'table' and trim(caps.en or '') or nil
 
-	-- Der Haken "auf alle markierten" verteilt den GANZEN Feldsatz, nicht
-	-- nur die im Editor geaenderten Felder (Ansage Harald 02.09.2026).
-	--
-	-- 2.0.68 hatte es umgekehrt gemacht, um bei drei verschiedenen Motiven
-	-- nichts zu ueberschreiben. Das war zu streng: wer den Editor oeffnet,
-	-- nichts aendert und speichert, wollte damit den vorhandenen Satz des
-	-- aktiven Fotos auf die uebrigen uebertragen - und bekam nichts. Die
-	-- Angabe result.changed kommt weiter aus der Seite und wird bewusst
-	-- NICHT mehr ausgewertet; sie bleibt fuer den Fall, dass die feinere
-	-- Regel je zurueckkehrt.
-	catalog:withWriteAccessDo('LrMediaWiki: SDC aus dem Browser', function()
+	-- The ACTIVE photo (the one shown in the editor) gets exactly what the
+	-- editor shows, cleared fields included. The other selected photos get
+	-- every FILLED field; an empty one leaves their own value alone (Harald,
+	-- 22.12.2026). result.changed from the page is not evaluated.
+	local activeKey = trim(result.photoKey or '')
+	-- Loaded here, not at the top: the rest of this file runs without Lightroom.
+	require('MediaWikiUtils').writeCatalog(catalog, LOC("$$$/LrMediaWiki/Editor/UndoName=LrMediaWiki: SDC from the browser"), function()
 		for i = 1, #list do
 			local p = list[i]
 			if p then
-				p:setPropertyForPlugin(_PLUGIN, 'description_all', trim(result.wikitext or ''))
-				p:setPropertyForPlugin(_PLUGIN, 'categories', trim(result.categories or ''))
-				p:setPropertyForPlugin(_PLUGIN, 'depicts', trim(result.depicts or ''))
-				p:setPropertyForPlugin(_PLUGIN, 'created_during', trim(result.createdDuring or ''))
-				if captionEn ~= nil then
-					p:setPropertyForPlugin(_PLUGIN, 'caption_en', captionEn)
+				local fields
+				if #list == 1 or (activeKey ~= '' and MediaWikiSdcData.photoKey(p) == activeKey) then
+					fields = {
+						description_all = trim(result.wikitext or ''),
+						categories = trim(result.categories or ''),
+						depicts = trim(result.depicts or ''),
+						created_during = trim(result.createdDuring or ''),
+						caption_en = captionEn,
+					}
+				else
+					local own = {}
+					for _, id in ipairs({ 'description_all', 'categories', 'depicts',
+						'created_during', 'caption_en' }) do
+						own[id] = p:getPropertyForPlugin(_PLUGIN, id) or ''
+					end
+					fields = mergeForOther(result, own)
+				end
+				for id, value in pairs(fields) do
+					p:setPropertyForPlugin(_PLUGIN, id, value)
 				end
 			end
 		end

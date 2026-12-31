@@ -116,7 +116,7 @@ LrFunctionContext.callWithContext( 'dialogExample', function( context )
 
             -- One write transaction for the whole batch (instead of one per
             -- photo): faster and a single undo step.
-            catalog:withWriteAccessDo('Set Filename', function()
+            MediaWikiUtils.writeCatalog(catalog, 'Set Filename', function()
                 for key,photo in pairs(photos) do
                     -- local persons = getPersons(photo)
                     local title = searchAndReplaceTitle(photo, properties.str, properties.replaceStr)

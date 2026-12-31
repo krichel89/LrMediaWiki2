@@ -232,12 +232,12 @@ end
 local function writeEditorPage()
 	local okTemplate, templateMod = pcall(function() return require 'SdcEditorTemplate' end)
 	if not okTemplate or type(templateMod) ~= 'table' or type(templateMod.html) ~= 'string' then
-		return nil, 'Die Editorseite (SdcEditorTemplate.lua) fehlt oder lässt sich nicht laden.'
+		return nil, LOC("$$$/LrMediaWiki/Editor/PageMissing=The editor page (SdcEditorTemplate.lua) is missing or cannot be loaded.")
 	end
 	local path = pagePath()
 	local ok, err = writeFile(path, templateMod.html)
 	if not ok then
-		return nil, 'Die Editorseite ließ sich nicht schreiben: ' .. tostring(err)
+		return nil, LOC("$$$/LrMediaWiki/Editor/PageNotWritten=The editor page could not be written: ^1", tostring(err))
 	end
 	return path
 end
@@ -316,7 +316,7 @@ local function launch(bin, token, page, portFile, logFile)
 			.. 'start "" /B "' .. bin .. '"' .. args .. '\r\n'
 		local ok, err = writeFile(batPath, bat)
 		if not ok then
-			return false, 'Startdatei ließ sich nicht schreiben: ' .. tostring(err)
+			return false, LOC("$$$/LrMediaWiki/Bridge/StartFile=The start file could not be written: ^1", tostring(err))
 		end
 		-- LrTasks.execute pauses – no pcall around it.
 		local code = LrTasks.execute('""' .. batPath .. '""')
@@ -352,14 +352,14 @@ local function startLocked()
 
 	local dir = tempDir()
 	if not dir then
-		MediaWikiSdcBridge.lastError = 'Kein temporäres Verzeichnis gefunden.'
+		MediaWikiSdcBridge.lastError = LOC("$$$/LrMediaWiki/Bridge/NoTemp=No temporary folder found.")
 		return false
 	end
 
 	local candidates = binaryCandidates()
 	if #candidates == 0 then
-		MediaWikiSdcBridge.lastError = 'Die Hintergrund-App fehlt im Ordner "bin"\n'
-			.. 'des Zusatzmoduls (' .. tostring(LrPathUtils.child(_PLUGIN.path, 'bin')) .. ').'
+		MediaWikiSdcBridge.lastError = LOC("$$$/LrMediaWiki/Bridge/BinMissing=The background app is missing from the plug-in's \"bin\" folder (^1).", 
+			tostring(LrPathUtils.child(_PLUGIN.path, 'bin')))
 		return false
 	end
 
@@ -418,25 +418,21 @@ local function startLocked()
 
 	if not info then
 		MediaWikiSdcBridge.lastError =
-			'Die Hintergrund-App hat sich nicht gemeldet.\n\n'
-			.. 'Protokoll: ' .. tostring(logFile)
+			LOC("$$$/LrMediaWiki/Bridge/NoAnswer=The background app did not respond.^n^nLog: ^1", tostring(logFile))
 		MediaWikiUtils.trace('SDC bridge: no port file after ' .. tostring(START_TIMEOUT) .. ' s')
 		return false
 	end
 
 	if not probe(tonumber(info.port)) then
 		MediaWikiSdcBridge.lastError =
-			'Die Hintergrund-App läuft, antwortet aber nicht auf Port '
-			.. tostring(info.port) .. '.'
+			LOC("$$$/LrMediaWiki/Bridge/PortSilent=The background app is running but does not answer on port ^1.", tostring(info.port))
 		return false
 	end
 
 	-- The helper on that port must be the one started with THIS token.
 	if not owns(tonumber(info.port), token) then
 		MediaWikiSdcBridge.lastError =
-			'Die Hintergrund-App auf Port ' .. tostring(info.port)
-			.. ' gehoert nicht zu dieser Sitzung (falsches Sitzungstoken).\n\n'
-			.. 'Bitte Lightroom neu starten.'
+			LOC("$$$/LrMediaWiki/Bridge/WrongToken=The background app on port ^1 does not belong to this session (wrong session token).^n^nPlease restart Lightroom.", tostring(info.port))
 		return false
 	end
 
@@ -510,19 +506,17 @@ local function applyIncoming(catalog, result, currentPhoto, currentKey)
 	end
 
 	local key = MediaWikiSdcData.trim(result.photoKey or '')
-	if key ~= '' and currentKey ~= '' and key ~= currentKey then
+	-- No photo active in Lightroom counts as "another photo": the photo seen
+	-- last must not receive a result meant for a different one.
+	if not currentPhoto or (key ~= '' and key ~= currentKey) then
 		MediaWikiUtils.trace('SDC bridge: result for ' .. key
 			.. ' but Lightroom is on ' .. currentKey .. ' – not applied')
 		local LrDialogs = import 'LrDialogs'
-		LrDialogs.message('LrMediaWiki – SDC-Brücke',
-			'Das Ergebnis gehört zu einem anderen Foto als dem gerade '
-			.. 'ausgewählten. Es wurde nichts geändert.\n\n'
-			.. 'Bitte im Editor das richtige Foto wählen und noch einmal speichern.',
+		LrDialogs.message(LOC("$$$/LrMediaWiki/Bridge/Title=LrMediaWiki2 – background app"),
+			LOC("$$$/LrMediaWiki/Bridge/OtherPhoto=The result belongs to a different photo than the one selected now. Nothing was changed.^n^nPlease select the right photo and save again."),
 			'warning')
 		return
 	end
-
-	if not currentPhoto then return end
 
 	-- Auf die ganze Markierung schreiben? Die Liste wird JETZT frisch geholt,
 	-- nicht die aus dem Payload benutzt - und nur uebernommen, wenn sie noch
@@ -537,12 +531,9 @@ local function applyIncoming(catalog, result, currentPhoto, currentKey)
 		MediaWikiUtils.trace('SDC bridge: selection changed ('
 			.. tostring(result.photoCount) .. ' -> ' .. tostring(nowCount)
 			.. ') – not applied')
-		LrDialogs.message('LrMediaWiki – SDC-Brücke',
-			'Beim Öffnen des Editors waren ' .. tostring(result.photoCount)
-			.. ' Fotos markiert, jetzt sind es ' .. tostring(nowCount)
-			.. '. Es wurde nichts geändert.\n\n'
-			.. 'Bitte die Markierung wiederherstellen und noch einmal '
-			.. 'speichern – oder den Haken „auf alle markierten“ entfernen.',
+		LrDialogs.message(LOC("$$$/LrMediaWiki/Bridge/Title=LrMediaWiki2 – background app"),
+			LOC("$$$/LrMediaWiki/Editor/SelectionChanged=^1 photos were selected when the editor was opened, now it is ^2. Nothing was changed.^n^nPlease restore the selection and save again – or clear the box “to all selected photos”.", 
+				tostring(result.photoCount), tostring(nowCount)),
 			'warning')
 		return
 	end
@@ -552,26 +543,31 @@ local function applyIncoming(catalog, result, currentPhoto, currentKey)
 	MediaWikiUtils.trace('SDC bridge: result applied to '
 		.. tostring(written) .. ' photo(s)')
 
-	local text = 'SDC übernommen: ' .. MediaWikiSdcData.describeResult(result)
+	local text = LOC("$$$/LrMediaWiki/Editor/AppliedOne=SDC applied. ^1", MediaWikiSdcData.describeResult(result))
 	if written and written > 1 then
-		text = 'SDC auf ' .. tostring(written) .. ' Fotos übernommen: '
-			.. MediaWikiSdcData.describeResult(result)
+		text = LOC("$$$/LrMediaWiki/Editor/AppliedMany=SDC applied to ^1 photos. ^2", tostring(written), 
+			MediaWikiSdcData.describeResult(result))
 	end
 	LrDialogs.showBezel(text, 2)
 end
 
--- The permanent loop. Runs until MediaWikiSdcBridge.running goes false.
--- PAUSING – must run in its own async task with no pcall above it.
-function MediaWikiSdcBridge.loop()
+-- The permanent loop. Runs until MediaWikiSdcBridge.running goes false or a
+-- newer loop has been started (generation).
+-- PAUSING – must run in its own async task with no plain pcall above it.
+function MediaWikiSdcBridge.loop(generation)
 	local catalog = LrApplication.activeCatalog()
 	local lastKey = ''
 	local lastCount = -1
 	local currentPhoto = nil
 	local failures = 0
+	local function active()
+		return MediaWikiSdcBridge.running
+			and (generation == nil or generation == MediaWikiSdcBridge.generation)
+	end
 
-	while MediaWikiSdcBridge.running do
+	while active() do
 		LrTasks.sleep(SYNC_SECONDS)
-		if not MediaWikiSdcBridge.running then break end
+		if not active() then break end
 
 		local url = MediaWikiSdcBridge.baseUrl()
 		if not url then break end
@@ -588,19 +584,19 @@ function MediaWikiSdcBridge.loop()
 		local count = targets and #targets or 1
 
 		local statePart = 'null'
+		local pushed = false
 		if photo and (key ~= lastKey or count ~= lastCount) then
 			-- collectPayload pauses (catalog reads) – no pcall.
 			local payload = MediaWikiSdcData.collectPayload(photo, count)
 			local text = encode(payload)
 			if text then
 				statePart = text
-				lastKey = key
-				lastCount = count
+				pushed = true
 				currentPhoto = photo
 				MediaWikiUtils.trace('SDC bridge: pushing ' .. tostring(payload.fileName))
 			end
-		elseif photo then
-			currentPhoto = photo
+		else
+			currentPhoto = photo -- nil if nothing is selected any more
 		end
 
 		local body, status = httpJson(url, '{"state":' .. statePart .. '}')
@@ -617,12 +613,23 @@ function MediaWikiSdcBridge.loop()
 			end
 		else
 			failures = 0
+			-- Only now has the page got the photo. Remembered before the
+			-- request, a lost one left the page on the previous photo.
+			if pushed then
+				lastKey = key
+				lastCount = count
+			end
+			MediaWikiSdcBridge.loopErrors = 0
 			MediaWikiSdcBridge.lastSync = os.time()
 			local data = decode(body)
 			if data then
 				MediaWikiSdcBridge.subscribers = tonumber(data.subs) or 0
 				if data.result ~= nil and type(data.result) == 'table' then
+					-- The helper hands a result out only once. If writing it
+					-- fails, runLoop tells the user (see there).
+					MediaWikiSdcBridge.applying = true
 					applyIncoming(catalog, data.result, currentPhoto, key)
+					MediaWikiSdcBridge.applying = false
 					-- Force a fresh push so the page sees the stored values.
 					lastKey = ''
 				end
@@ -631,6 +638,38 @@ function MediaWikiSdcBridge.loop()
 	end
 
 	MediaWikiUtils.trace('SDC bridge: loop ended')
+end
+
+-- Keeps the loop alive. Until 2.1.23 any error inside the loop (a busy
+-- catalog, say) ended its task while `running` stayed true: the bridge looked
+-- active, nothing was synchronised any more, and only a restart of Lightroom
+-- helped. Now the loop is started again; after MAX_LOOP_ERRORS errors without
+-- a single successful sync in between it gives up AND says so, and the next
+-- click on the menu starts it afresh. PAUSING.
+local MAX_LOOP_ERRORS = 5
+local function runLoop(generation)
+	MediaWikiSdcBridge.loopErrors = 0
+	while true do
+		-- LrTasks.pcall, not pcall: the loop pauses.
+		local ok, err = LrTasks.pcall(MediaWikiSdcBridge.loop, generation)
+		if ok or generation ~= MediaWikiSdcBridge.generation then return end
+		MediaWikiSdcBridge.lastError = tostring(err)
+		MediaWikiUtils.trace('SDC bridge: loop failed: ' .. tostring(err))
+		if MediaWikiSdcBridge.applying then
+			MediaWikiSdcBridge.applying = false
+			local LrDialogs = import 'LrDialogs'
+			LrDialogs.message(LOC("$$$/LrMediaWiki/Bridge/Title=LrMediaWiki2 – background app"),
+				LOC("$$$/LrMediaWiki/Bridge/ApplyFailed=The data from the editor could not be written to the catalog. Please save again in the browser.^n^n^1", tostring(err)),
+				'warning')
+		end
+		MediaWikiSdcBridge.loopErrors = MediaWikiSdcBridge.loopErrors + 1
+		if MediaWikiSdcBridge.loopErrors >= MAX_LOOP_ERRORS then
+			MediaWikiUtils.trace('SDC bridge: too many errors, loop given up')
+			MediaWikiSdcBridge.running = false
+			return
+		end
+		LrTasks.sleep(2)
+	end
 end
 
 --------------------------------------------------------------------------------
@@ -651,8 +690,12 @@ function MediaWikiSdcBridge.ensureRunning()
 		return true
 	end
 	MediaWikiSdcBridge.running = true
+	-- A loop that was stopped a moment ago may still be waiting in its pause;
+	-- the new number makes it end instead of running next to this one.
+	local generation = (MediaWikiSdcBridge.generation or 0) + 1
+	MediaWikiSdcBridge.generation = generation
 	LrTasks.startAsyncTask(function()
-		MediaWikiSdcBridge.loop()
+		runLoop(generation)
 	end)
 	return true
 end

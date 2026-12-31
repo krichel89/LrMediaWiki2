@@ -12,6 +12,7 @@ local LrTasks = import 'LrTasks'
 --local MetadataProvider = require 'MediaWikiMetadataProvider'
 --local MediaWikiUtils = require 'MediaWikiUtils'
 --local Info = require 'Info'
+local MediaWikiUtils = require 'MediaWikiUtils'
 local u = require 'utils'
 
 local catalog = LrApplication.activeCatalog()
@@ -22,7 +23,7 @@ local data = LrTasks.startAsyncTask(function()
     local data = ''
     --u.log(title);
 
-    catalog:withWriteAccessDo('Set MetaData', function()
+    MediaWikiUtils.writeCatalog(catalog, 'Set MetaData', function()
     
         for key,photo in pairs(photos) do 
             --u.log( photo:getFormattedMetadata('fileName') )

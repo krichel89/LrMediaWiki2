@@ -24,7 +24,9 @@ local Info = require 'Info'
 local MediaWikiUtils = require 'MediaWikiUtils'
 
 local MediaWikiApi = {
-	userAgent = string.format('LrMediaWiki2 %d.%d', Info.VERSION.major, Info.VERSION.minor),
+	-- <client>/<version> (<contact>), the format of Wikimedia's User-Agent policy.
+	userAgent = string.format('LrMediaWiki2/%d.%d.%d (https://github.com/krichel89/LrMediaWiki2)',
+		Info.VERSION.major, Info.VERSION.minor, Info.VERSION.revision),
 	apiPath = nil,
 	githubApiVersion = 'https://api.github.com/repos/krichel89/LrMediaWiki2/releases',
 	cachedEditToken = nil, -- cached CSRF token to avoid repeated token requests
@@ -90,6 +92,9 @@ local function redactedResponse(body)
 end
 
 function MediaWikiApi.mediaWikiError(code, info)
+	if code == 'assertuserfailed' then
+		LrErrors.throwUserError(LOC("$$$/LrMediaWiki/Api/LoginLost=The login to the wiki has been lost, the wiki refused the change. Please log in again and repeat it."))
+	end
 	LrErrors.throwUserError(LOC("$$$/LrMediaWiki/Api/MediaWikiError=The MediaWiki error ^1 occured: ^2", code, info))
 end
 
@@ -165,6 +170,8 @@ end
 local WIEDERHOLBAR = { [429] = true, [500] = true, [502] = true,
                        [503] = true, [504] = true }
 local WARTEN = { 3, 8, 20 }
+-- A longer Retry-After is capped, not ignored.
+local MAX_WARTEN = 120
 
 -- NO pcall anywhere near this: LrTasks.sleep pauses, and a pause cannot cross
 -- a C call. Returns true if the caller should try again.
@@ -172,14 +179,14 @@ local function nochmalVersuchen(status, headers, versuch)
 	if not WIEDERHOLBAR[tonumber(status) or 0] then return false end
 	if versuch > #WARTEN then return false end
 	local warten = WARTEN[versuch]
-	-- Retry-After kommt als Sekundenzahl; ein Datum lassen wir liegen und
-	-- bleiben dann bei unserer eigenen Wartezeit.
+	-- Retry-After as a number of seconds; a date is ignored and our own
+	-- waiting time applies.
 	if type(headers) == 'table' then
 		for _, h in ipairs(headers) do
 			if type(h) == 'table' and type(h.field) == 'string'
 			   and h.field:lower() == 'retry-after' then
 				local sek = tonumber(tostring(h.value or ''):match('^%s*(%d+)%s*$'))
-				if sek and sek > warten and sek <= 120 then warten = sek end
+				if sek and sek > warten then warten = math.min(sek, MAX_WARTEN) end
 			end
 		end
 	end
@@ -189,7 +196,10 @@ local function nochmalVersuchen(status, headers, versuch)
 	return true
 end
 
-function MediaWikiApi.performHttpRequest(path, arguments, requestHeaders, post)
+-- beforeRetry (optional): called before every repetition, returns the
+-- arguments to send instead. For writes that must not simply be sent twice:
+-- a 5xx can arrive although the server HAS stored the edit.
+function MediaWikiApi.performHttpRequest(path, arguments, requestHeaders, post, beforeRetry)
 	local requestBody = MediaWikiApi.createRequestBody(arguments)
 
 	MediaWikiUtils.trace('Performing HTTP request');
@@ -202,6 +212,9 @@ function MediaWikiApi.performHttpRequest(path, arguments, requestHeaders, post)
 	local versuch = 0
 	repeat
 		versuch = versuch + 1
+		if versuch > 1 and beforeRetry then
+			requestBody = MediaWikiApi.createRequestBody(beforeRetry())
+		end
 		if post then
 			resultBody, resultHeaders = LrHttp.post(path, requestBody, requestHeaders)
 		else
@@ -223,8 +236,22 @@ function MediaWikiApi.performHttpRequest(path, arguments, requestHeaders, post)
 	return resultBody
 end
 
-function MediaWikiApi.performRequest(arguments)
+-- Actions that change a page. They carry assert=user: if the login is gone,
+-- the wiki refuses (assertuserfailed) instead of saving the edit under the
+-- IP address - an anonymous session gets a valid CSRF token, too.
+local WRITE_ACTIONS = {
+	edit = true,
+	upload = true,
+	wbeditentity = true,
+	wbsetlabel = true,
+	wbcreateclaim = true,
+}
+
+function MediaWikiApi.performRequest(arguments, beforeRetry)
 	arguments.format = 'xml'
+	if WRITE_ACTIONS[arguments.action] then
+		arguments.assert = 'user'
+	end
 	local requestHeaders = {
 		{
 			field = 'User-Agent',
@@ -237,7 +264,7 @@ function MediaWikiApi.performRequest(arguments)
 	}
 	MediaWikiApi.addAuthHeader(requestHeaders)
 
-	local resultBody = MediaWikiApi.performHttpRequest(MediaWikiApi.apiPath, arguments, requestHeaders, true)
+	local resultBody = MediaWikiApi.performHttpRequest(MediaWikiApi.apiPath, arguments, requestHeaders, true, beforeRetry)
 	local resultXml = MediaWikiApi.parseXmlDom(LrXml.parseXml(resultBody))
 	if resultXml.error then
 		-- On CSRF token error: clear cached token and retry once with a fresh token
@@ -247,7 +274,7 @@ function MediaWikiApi.performRequest(arguments)
 			if arguments.token then
 				arguments.token = MediaWikiApi.getEditToken()
 			end
-			resultBody = MediaWikiApi.performHttpRequest(MediaWikiApi.apiPath, arguments, requestHeaders, true)
+			resultBody = MediaWikiApi.performHttpRequest(MediaWikiApi.apiPath, arguments, requestHeaders, true, beforeRetry)
 			resultXml = MediaWikiApi.parseXmlDom(LrXml.parseXml(resultBody))
 			if resultXml.error then
 				MediaWikiApi.mediaWikiError(resultXml.error.code, resultXml.error.info)
@@ -616,13 +643,19 @@ function MediaWikiApi.setPageContent(page, text, comment, options)
 	MediaWikiApi.performRequest(arguments)
 end
 
+-- Returns exists, invalidReason. A title the wiki does not accept has no page:
+-- exists is false and invalidReason says why.
 function MediaWikiApi.existsFile(fileName)
 	local arguments = {
 		action = 'query',
 		titles = 'File:' .. fileName,
 	}
 	local xml = MediaWikiApi.performRequest(arguments)
-	return xml.query and xml.query.pages and xml.query.pages.page and not xml.query.pages.page.missing
+	local page = xml.query and xml.query.pages and xml.query.pages.page
+	if type(page) == 'table' and page.invalid ~= nil then
+		return false, page.invalidreason or ''
+	end
+	return page and not page.missing
 end
 
 function MediaWikiApi.getPageID(fileName)
@@ -634,7 +667,62 @@ function MediaWikiApi.getPageID(fileName)
 	return xml.query.pages.page.pageid
 end
 
-function MediaWikiApi.wbEditEntity(pageID, labelsTable, claimsTable)
+-- Which item statements does the file already carry? Pure: takes the decoded
+-- answer of wbgetentities and returns a set { ['P180|Q42'] = true }, or nil
+-- if the answer has an unexpected shape.
+function MediaWikiApi.existingItemClaims(data, entityId)
+	local entity = type(data) == 'table' and type(data.entities) == 'table'
+		and data.entities[entityId]
+	if type(entity) ~= 'table' then return nil end
+	local found = {}
+	-- MediaInfo entities say "statements", items say "claims". A file without
+	-- structured data has neither (or an empty list).
+	local statements = entity.statements or entity.claims
+	if type(statements) ~= 'table' then return found end
+	for property, list in pairs(statements) do
+		if type(list) == 'table' then
+			for _, st in ipairs(list) do
+				local snak = type(st) == 'table' and st.mainsnak
+				local dv = type(snak) == 'table' and snak.datavalue
+				local value = type(dv) == 'table' and dv.value
+				if type(value) == 'table' and value.id then
+					found[tostring(property) .. '|' .. tostring(value.id)] = true
+				end
+			end
+		end
+	end
+	return found
+end
+
+-- PAUSING. Reads the statements of a file; throws if they cannot be read,
+-- because writing blindly would add every statement a second time.
+function MediaWikiApi.getExistingItemClaims(pageID)
+	local requestHeaders = {
+		{ field = 'User-Agent', value = MediaWikiApi.userAgent },
+		{ field = 'Content-Type', value = 'application/x-www-form-urlencoded' },
+	}
+	MediaWikiApi.addAuthHeader(requestHeaders)
+	local entityId = 'M' .. tostring(pageID)
+	local body = MediaWikiApi.performHttpRequest(MediaWikiApi.apiPath, {
+		action = 'wbgetentities',
+		ids = entityId,
+		format = 'json',
+		formatversion = '2',
+	}, requestHeaders, true)
+	local okDecode, data = pcall(function() return JSON:decode(body) end)
+	local found = okDecode and MediaWikiApi.existingItemClaims(data, entityId) or nil
+	if not found then
+		local err = okDecode and type(data) == 'table' and data.error
+		MediaWikiApi.mediaWikiError(type(err) == 'table' and err.code or 'wbgetentities',
+			type(err) == 'table' and err.info or 'unexpected response')
+	end
+	return found
+end
+
+-- fileExisted: the file was on the wiki before this export. Statements it
+-- already has are then left out - wbeditentity ADDS every statement that
+-- comes without an id, so each update used to duplicate them.
+function MediaWikiApi.wbEditEntity(pageID, labelsTable, claimsTable, fileExisted)
 	-- Set all labels and claims in a single API call
 	-- labelsTable: { en = "...", de = "...", ... }
 	-- claimsTable: list of { property = "P170", value = "Q640" }
@@ -648,6 +736,7 @@ function MediaWikiApi.wbEditEntity(pageID, labelsTable, claimsTable)
 	end
 
 	local claims = {}
+	local seen = {}
 	for _, claim in ipairs(claimsTable) do
 		-- Normalize the value: trim surrounding whitespace and upper-case a
 		-- leading "q" (q640 -> Q640). Only emit a claim whose value is then a
@@ -659,7 +748,9 @@ function MediaWikiApi.wbEditEntity(pageID, labelsTable, claimsTable)
 			canonical = canonical:gsub('^[qQ](%d+)$', 'Q%1')
 		end
 		local numericId = tonumber(canonical:match('^Q(%d+)$'))
-		if numericId then
+		local claimKey = tostring(claim.property) .. '|' .. canonical
+		if numericId and not seen[claimKey] then
+			seen[claimKey] = true
 			claims[#claims + 1] = {
 				mainsnak = {
 					snaktype = 'value',
@@ -681,17 +772,37 @@ function MediaWikiApi.wbEditEntity(pageID, labelsTable, claimsTable)
 
 	-- Only include non-empty parts: JSON:encode would serialize an empty Lua
 	-- table as [] (array), but the API expects "labels" to be an object.
-	local dataTable = {}
-	if next(labels) ~= nil then
-		dataTable.labels = labels
+	-- known = statements the file already has (nil = none to consider).
+	-- Returns nil if nothing is left to send.
+	local function buildData(known)
+		local dataTable = {}
+		if next(labels) ~= nil then
+			dataTable.labels = labels
+		end
+		local missing = {}
+		for _, claim in ipairs(claims) do
+			local key = tostring(claim.mainsnak.property) .. '|' .. claim.mainsnak.datavalue.value.id
+			if not (known and known[key]) then
+				missing[#missing + 1] = claim
+			end
+		end
+		if #missing > 0 then
+			dataTable.claims = missing
+		end
+		if next(dataTable) == nil then
+			return nil
+		end
+		return JSON:encode(dataTable)
 	end
-	if #claims > 0 then
-		dataTable.claims = claims
+
+	local known = nil
+	if fileExisted and #claims > 0 then
+		known = MediaWikiApi.getExistingItemClaims(pageID)
 	end
-	if next(dataTable) == nil then
-		return nil -- nothing valid to send; treat as no-op
+	local dataJson = buildData(known)
+	if not dataJson then
+		return nil -- nothing (left) to send; treat as no-op
 	end
-	local dataJson = JSON:encode(dataTable)
 
 	local arguments = {
 		action = 'wbeditentity',
@@ -700,7 +811,14 @@ function MediaWikiApi.wbEditEntity(pageID, labelsTable, claimsTable)
 		token = MediaWikiApi.getEditToken(),
 		format = 'xml',
 	}
-	local xml = MediaWikiApi.performRequest(arguments)
+	-- After a 5xx the edit may already be stored: look before sending again.
+	local function withoutKnownClaims()
+		if #claims > 0 then
+			arguments.data = buildData(MediaWikiApi.getExistingItemClaims(pageID)) or '{}'
+		end
+		return arguments
+	end
+	local xml = MediaWikiApi.performRequest(arguments, withoutKnownClaims)
 	return xml
 end
 
@@ -752,6 +870,7 @@ function MediaWikiApi.upload(fileName, sourceFilePath, text, comment, ignoreWarn
 	-- The multipart upload does not go through performRequest, so it needs its
 	-- own one-time retry on a stale CSRF token (long batches can outlive it).
 	local resultXml
+	local repeated = false -- was the file sent again after a 5xx?
 	for attempt = 1, 2 do
 		local arguments = {
 			action = 'upload',
@@ -759,6 +878,7 @@ function MediaWikiApi.upload(fileName, sourceFilePath, text, comment, ignoreWarn
 			text = text,
 			comment = comment,
 			token = MediaWikiApi.getEditToken(),
+			assert = 'user', -- see WRITE_ACTIONS
 			format = 'xml',
 		}
 		if ignoreWarnings then
@@ -778,10 +898,9 @@ function MediaWikiApi.upload(fileName, sourceFilePath, text, comment, ignoreWarn
 			contentType = 'application/octet-stream',
 		}
 
-		-- Dieselbe Wiederholung wie bei den gewoehnlichen Anfragen. Ein
-		-- erneuter Upload derselben Datei ist unbedenklich: der Dateiname
-		-- steht fest, im schlimmsten Fall wird dieselbe Fassung noch einmal
-		-- geschrieben statt eine zweite Datei angelegt.
+		-- Same repetition as for ordinary requests. The server may have stored
+		-- the file and still answered 5xx; the repetition then reports that it
+		-- exists. Whether that means success is decided further down.
 		local resultBody, resultHeaders
 		local netzVersuch = 0
 		repeat
@@ -792,6 +911,7 @@ function MediaWikiApi.upload(fileName, sourceFilePath, text, comment, ignoreWarn
 			MediaWikiUtils.trace(resultHeaders and resultHeaders.status)
 		until not (resultHeaders
 			and nochmalVersuchen(resultHeaders.status, resultHeaders, netzVersuch))
+		if netzVersuch > 1 then repeated = true end
 
 		if not resultHeaders or not resultHeaders.status then
 			LrErrors.throwUserError(LOC("$$$/LrMediaWiki/Api/NoConnection=No network connection."))
@@ -805,6 +925,9 @@ function MediaWikiApi.upload(fileName, sourceFilePath, text, comment, ignoreWarn
 			if attempt == 1 and (code == 'badtoken' or code == 'invalid-csrf-token') then
 				MediaWikiUtils.trace('Upload: CSRF token invalid, fetching fresh token and retrying...')
 				MediaWikiApi.clearEditToken()
+			elseif repeated and code == 'fileexists-no-change' then
+				MediaWikiUtils.trace('Upload: the first attempt had been stored despite the 5xx')
+				return true
 			else
 				MediaWikiApi.mediaWikiError(resultXml.error.code, resultXml.error.info)
 			end
@@ -817,6 +940,14 @@ function MediaWikiApi.upload(fileName, sourceFilePath, text, comment, ignoreWarn
 	if uploadResult == 'Success' then
 		return true
 	elseif uploadResult == 'Warning' then
+		-- The caller checked right before that this name was free (without
+		-- ignoreWarnings only new files get here), so after a repetition
+		-- "exists" can only be our own first attempt.
+		if repeated and not ignoreWarnings and type(resultXml.upload.warnings) == 'table'
+			and resultXml.upload.warnings.exists ~= nil then
+			MediaWikiUtils.trace('Upload: the first attempt had been stored despite the 5xx')
+			return true
+		end
 		local warnings = ''
 		-- concatenate the keys of the warnings table (= MediaWiki name of the warning)
 		for warning in pairs(resultXml.upload.warnings) do

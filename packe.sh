@@ -60,6 +60,17 @@ if [ ! -d "$PLUG/bin" ] || [ -z "$(ls -A "$PLUG/bin" 2>/dev/null)" ]; then
 	echo "         Vorher ./baue-bruecke.sh aufrufen."
 fi
 
+# A real background app has several MB. The 2.1.23 full package once carried
+# 1-byte dummies left behind by a test; that must never be packed again.
+for f in "$PLUG"/bin/sdcbridge-*; do
+	[ -e "$f" ] || continue
+	if [ "$(wc -c < "$f")" -lt 1000000 ]; then
+		echo "FEHLER: $f ist keine echte Hintergrund-App (zu klein)." >&2
+		echo "Datei loeschen, dann ./baue-bruecke.sh aufrufen." >&2
+		exit 1
+	fi
+done
+
 # Letzte Sperre vor dem Packen. packe.sh ist die einzige Stelle, durch die
 # jedes Paket geht - lokal wie in CI. Ein Konfliktrest darf hier nicht
 # vorbeikommen, auch wenn jemand das Pruefskript uebersprungen hat.

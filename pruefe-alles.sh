@@ -230,7 +230,7 @@ echo
 echo "=============================================================="
 echo " 4. pcall-Audit (pausierender Aufruf in einem pcall = Fehler)"
 echo "=============================================================="
-hits=$(grep -n "pcall(function()" "$PLUG"/*.lua | grep -E "LrTasks\.(sleep|execute)|LrHttp\.(get|post)|getTargetPhoto|PropertyForPlugin|withWriteAccessDo|getFormattedMetadata|getRawMetadata" || true)
+hits=$(grep -n "pcall(function()" "$PLUG"/*.lua | grep -E "LrTasks\.(sleep|execute)|LrHttp\.(get|post)|getTargetPhoto|PropertyForPlugin|withWriteAccessDo|writeCatalog|getFormattedMetadata|getRawMetadata" || true)
 if [ -n "$hits" ]; then echo "   FEHLER:"; echo "$hits"; exit 1; fi
 echo "   kein pausierender Aufruf in einer pcall-Zeile"
 

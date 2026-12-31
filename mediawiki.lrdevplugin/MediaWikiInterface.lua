@@ -128,6 +128,23 @@ MediaWikiInterface.prepareUpload = function(username, password, apiPath, templat
 	end
 end
 
+-- Keeps the login alive during a long export: called before every photo.
+-- Fetches a fresh access token when the current one is about to expire.
+-- Does nothing with the classic login. PAUSING; throws if the login cannot be
+-- renewed (the caller reports that for the photo).
+MediaWikiInterface.refreshLogin = function()
+	if not MediaWikiApi.accessToken then return end
+	local token, tokenError = MediaWikiOAuth.getValidAccessToken(MediaWikiApi.apiPath)
+	if token then
+		if token ~= MediaWikiApi.accessToken then
+			MediaWikiApi.setAccessToken(token)
+			MediaWikiUtils.trace('OAuth: access token renewed during the export')
+		end
+	elseif tokenError then
+		LrErrors.throwUserError(tokenError)
+	end
+end
+
 MediaWikiInterface.prompt = function(title, label, default)
 	return LrFunctionContext.callWithContext('MediaWikiInterface.prompt', function(context)
 			return MediaWikiInterface._prompt(context, title, label, default)
@@ -229,7 +246,11 @@ MediaWikiInterface.addToGallery = function(fileEntries, galleryName)
 			-- Insert new entries just before the last </gallery>
 			local pos = existingContent:reverse():find(galleryClose:reverse(), 1, true)
 			local insertAt = #existingContent - pos - #galleryClose + 2
-			newContent = existingContent:sub(1, insertAt - 1) .. newEntries .. existingContent:sub(insertAt)
+			local before = existingContent:sub(1, insertAt - 1)
+			-- "File:Old.jpg|Old</gallery>": without a line break the first new
+			-- entry would be glued to the last old one.
+			if before ~= '' and before:sub(-1) ~= '\n' then before = before .. '\n' end
+			newContent = before .. newEntries .. existingContent:sub(insertAt)
 		else
 			-- No </gallery> tag found: append a NEW gallery block (with its
 			-- opening tag; until 2.1.14 only the closing tag was added).
@@ -273,16 +294,26 @@ MediaWikiInterface.addToGallery = function(fileEntries, galleryName)
 	end
 end
 
+-- Returns message, uploadedName, fileExisted.
+--   message       why the file was NOT uploaded; nil after an upload
+--   uploadedName  the name the file really has on the wiki - it differs from
+--                 targetFileName after "Rename". ONLY this name may be used
+--                 for structured data and gallery; nil if nothing was uploaded
+--   fileExisted   true if an existing file was updated
 MediaWikiInterface.uploadFile = function(filePath, description, hasDescription, targetFileName, info_mode, updateCommentForAll)
 	if not MediaWikiInterface.loggedIn then
 		LrErrors.throwUserError(LOC "$$$/LrMediaWiki/Interface/Internal/NotLoggedIn=Internal error: not logged in before upload")
 	end
 	local comment = 'Uploaded with LrMediaWiki2 ' .. MediaWikiUtils.getVersionString() -- for new files
-	local commentSuffix = ' (LrMediaWiki ' .. MediaWikiUtils.getVersionString() .. ')' -- for updates
+	local commentSuffix = ' (LrMediaWiki2 ' .. MediaWikiUtils.getVersionString() .. ')' -- for updates
 
 	local ignorewarnings = false
 	local isNewFile = false
-	if MediaWikiApi.existsFile(targetFileName) then
+	local exists, invalidReason = MediaWikiApi.existsFile(targetFileName)
+	if invalidReason then
+		return LOC("$$$/LrMediaWiki/Interface/BadFileName=Not uploaded: the wiki does not accept the file name \"^1\". ^2", targetFileName, invalidReason)
+	end
+	if exists then
 		if MediaWikiUtils.isStringEmpty(updateCommentForAll) then
 			local message = LOC "$$$/LrMediaWiki/Interface/InUse=File name already in use"
 			local info = LOC("$$$/LrMediaWiki/Interface/InUse/Details=There already is a file with the name ^1. Overwrite? (File description won’t be changed.)", targetFileName)
@@ -301,15 +332,19 @@ MediaWikiInterface.uploadFile = function(filePath, description, hasDescription, 
 				local renameFile = LOC "$$$/LrMediaWiki/Interface/Rename=Rename file"
 				local newName = LOC "$$$/LrMediaWiki/Interface/Rename/NewName=New file name"
 				local newFileName = MediaWikiInterface.prompt(renameFile, newName, targetFileName)
+				-- same clean-up as for the exported file name
+				if newFileName then
+					newFileName = MediaWikiUtils.trim(newFileName):gsub('[ _]+', '_')
+				end
 				if MediaWikiUtils.isStringFilled(newFileName) and newFileName ~= targetFileName then
 					-- Propagate the result: without "return", an upload error
 					-- after renaming would be silently swallowed and the file
 					-- would be reported as successfully uploaded.
 					return MediaWikiInterface.uploadFile(filePath, description, hasDescription, newFileName, 'Standard')
 				end
-				return
+				return LOC("$$$/LrMediaWiki/Interface/NotUploadedExists=Not uploaded: the file name \"^1\" is already in use on the wiki.", targetFileName)
 			else -- Cancel
-				return
+				return LOC("$$$/LrMediaWiki/Interface/NotUploadedExists=Not uploaded: the file name \"^1\" is already in use on the wiki.", targetFileName)
 			end
 		else -- File exists, updateCommentForAll is filled, no interaction with user is needed, overwrite
 			assert(info_mode == 'UpdateOnly') -- updateCommentForAll is only filled if mode is UpdateOnly
@@ -322,9 +357,8 @@ MediaWikiInterface.uploadFile = function(filePath, description, hasDescription, 
 			return LOC "$$$/LrMediaWiki/Export/NoDescription=No description given for this file!"
 		end
 		if info_mode == 'UpdateOnly' then
-			LrDialogs.message(LOC "$$$/LrMediaWiki/Interface/NoUpload=Information: No upload of this new file in mode “Update only”",
-								LOC "$$$/LrMediaWiki/Interface/NoUploadFile=File" .. ': ' .. targetFileName)
-			return nil -- Don't upload if it's a new file
+			-- Lightroom lists this with the other files at the end of the export.
+			return LOC "$$$/LrMediaWiki/Interface/NoUpload=Information: No upload of this new file in mode “Update only”"
 		end
 	end
 	-- A NEW file must get a name with meaning. Existing files are only
@@ -348,7 +382,7 @@ MediaWikiInterface.uploadFile = function(filePath, description, hasDescription, 
 	if uploadResult ~= true then
 		return LOC("$$$/LrMediaWiki/Interface/UploadFailed=Upload failed: ^1", uploadResult)
 	end
-	return nil
+	return nil, targetFileName, not isNewFile
 end
 
 MediaWikiInterface.buildFileDescription = function(exportFields, photo)
@@ -365,14 +399,18 @@ MediaWikiInterface.buildFileDescription = function(exportFields, photo)
 	for category in string.gmatch(exportFields.categories, '[^;]+') do
 		if category then
 			category = MediaWikiUtils.trim(category)
-			table.insert(categoriesList, category)
+			if category ~= '' then -- "A; " would give [[Category:]]
+				table.insert(categoriesList, category)
+			end
 		end
 	end
 
 	for category in string.gmatch(exportFields.info_categories, '[^;]+') do
 		if category then
 			category = MediaWikiUtils.trim(category)
-			table.insert(categoriesList, category)
+			if category ~= '' then -- "A; " would give [[Category:]]
+				table.insert(categoriesList, category)
+			end
 		end
 	end
 
@@ -381,7 +419,9 @@ MediaWikiInterface.buildFileDescription = function(exportFields, photo)
 	for category in string.gmatch(keywordTagsForExport, '#([^,]+)') do
 		if category then
 			category = MediaWikiUtils.trim(category)
-			table.insert(categoriesList, category)
+			if category ~= '' then -- "A; " would give [[Category:]]
+				table.insert(categoriesList, category)
+			end
 		end
 	end
 
@@ -513,9 +553,11 @@ MediaWikiInterface.buildFileDescription = function(exportFields, photo)
 		'created_during', 'event_template', 'gallery' }
 	for _, key in ipairs(sdKeys) do
 		local values = {}
+		local found = false -- an empty "depicts=" line is removed as well
 		for line in (descriptionAll .. '\n'):gmatch('(.-)\n') do
 			local value = line:match('^%s*' .. key .. '=(.*)$')
 			if value then
+				found = true
 				value = MediaWikiUtils.trim(value)
 				if value ~= '' then
 					values[#values + 1] = value
@@ -524,6 +566,8 @@ MediaWikiInterface.buildFileDescription = function(exportFields, photo)
 		end
 		if #values > 0 then
 			structuredData[key] = table.concat(values, '; ')
+		end
+		if found then
 			-- Remove every such line from the freetext
 			descriptionAll = descriptionAll:gsub('\n%s*' .. key .. '=[^\n]*', '')
 			descriptionAll = descriptionAll:gsub('^%s*' .. key .. '=[^\n]*\n?', '')
@@ -801,7 +845,7 @@ MediaWikiInterface.buildFileDescription = function(exportFields, photo)
 		local function getDay(yy, mm, dd)
 			local dw = os.date('*t', os.time{year=yy, month=mm, day=dd}).wday
 			return ({ 'Sunday', 'Monday', 'Tuesday', 'Wednesday',
-						'Thusday', 'Friday', 'Saturday' })[dw]
+						'Thursday', 'Friday', 'Saturday' })[dw]
 		end
 
 		-- Assumed format: "YYYY-MM-DDThh:mm:ss"
@@ -894,10 +938,12 @@ MediaWikiInterface.buildFileDescription = function(exportFields, photo)
 	return wikitext, success, arguments
 end
 
-MediaWikiInterface.wbSetStructuredData = function(exportFields, fileName)
+-- PAUSING; throws on every failure (no page, API error, no connection).
+-- fileName must be the name uploadFile returned, never the exported name.
+MediaWikiInterface.wbSetStructuredData = function(exportFields, fileName, fileExisted)
 	local pageID = MediaWikiApi.getPageID(fileName)
 	if not pageID then
-		return true -- error
+		LrErrors.throwUserError(LOC("$$$/LrMediaWiki/Interface/PageNotFound=The page of the file \"^1\" was not found.", tostring(fileName)))
 	end
 	local sd = exportFields.structuredData or {}
 
@@ -968,8 +1014,7 @@ MediaWikiInterface.wbSetStructuredData = function(exportFields, fileName)
 	end
 
 	-- Single API call for all labels and claims
-	MediaWikiApi.wbEditEntity(pageID, labelsTable, claimsTable)
-	return false -- no error
+	MediaWikiApi.wbEditEntity(pageID, labelsTable, claimsTable, fileExisted)
 end
 
 return MediaWikiInterface

@@ -1,5 +1,72 @@
 # LrMediaWiki2 – SDC extensions (Cammello alignment) + security/robustness fixes
 
+## Version 2.1.25
+
+The remaining findings of source review no. 11. Tested in a simulated Lightroom
+only, not in a real Lightroom or against Commons.
+
+- **No more edits without a login.** All writing requests carry `assert=user`.
+  With user name and password, a lost session could otherwise have saved the
+  gallery page anonymously; now the wiki refuses and a message says so.
+- Bridge: if a sync request gets lost, the photo change is sent again. The page
+  used to stay on the previous photo.
+- A busy catalog no longer causes an immediate error: every write waits up to
+  30 seconds, and a message says so if nothing was written.
+- `Retry-After` above 120 seconds is capped at 120 instead of being ignored.
+- Empty `depicts=`, `gallery=` etc. lines no longer end up in the description.
+- A file name the wiki does not accept is reported as such, instead of asking
+  whether to overwrite an existing file.
+- "Generate … from persons": the check boxes next to the fields work (ticked
+  when the dialog opens; an unticked field stays as it is), and photos without a
+  capture time no longer stop the tool.
+- `utils.log` is no longer written next to the plug-in folder; those lines go to
+  the normal log, if logging is on.
+
+## Version 2.1.24
+
+Source review no. 10. Upload and bridge findings were reproduced with the
+2.1.23 code in a simulated Lightroom; none of this has been tried in a real
+Lightroom or against Commons yet.
+
+- **Fix: structured data went to the wrong file.** After "File name already in
+  use" and "Rename", captions and statements were written to the EXISTING file,
+  not to the new one; after "Cancel" they were written to it as well, and the
+  photo got its color label and a gallery entry. Now only the name the file
+  was really uploaded under is used; "Cancel" means nothing is written, and the
+  photo is listed as not uploaded.
+- **One failing photo no longer ends the export.** It is reported, the others
+  carry on, and the gallery is updated for everything that was uploaded. If
+  only the structured data failed, the message says so.
+- Gallery: `</gallery>` directly behind the last entry no longer glues the
+  first new entry to it.
+- "Other fields" from the export dialog reaches the upload (only the preview
+  had it). Preview and upload now read the same table.
+- Bridge: an error in the sync loop no longer leaves the bridge "active" but
+  dead until Lightroom is restarted; the loop starts again, and if writing to
+  the catalog failed, a message says so. Stop and start in quick succession no
+  longer leaves two loops. A result is no longer written to the photo seen last
+  when no photo is active.
+- Upload: a file the server stored although it answered 5xx is recognised and
+  counts as uploaded, so its structured data follows.
+- **"To all selected photos": empty fields change nothing on the other photos.**
+  Until now they emptied them. Captions are treated language by language. The
+  active photo still gets exactly what the editor shows.
+- Long exports: the login is renewed before a photo when it is about to expire.
+- Updating an existing file no longer adds statements it already has; the same
+  check runs before a write is repeated after a 5xx.
+- Editor: the file name suggestion moved to the right column, above "What will
+  be saved", in compact form. Answers from Wikidata that arrive after a switch
+  to another photo are discarded (categories of the previous photo could end up
+  on the new one). Unused comparison code removed.
+- `A; ` in a category field no longer gives `[[Category:]]`; coordinates alone
+  no longer count as a description; "Thusday" is "Thursday".
+- The User-Agent names the version and the project page, as Wikimedia's policy
+  asks.
+- `packe.sh` refuses background apps that are far too small (the 2.1.23 full
+  package contained 1-byte dummies instead of the Mac bridge).
+- Messages of the bridge, the file route and the login are translated (they
+  were German only).
+
 ## Version 2.1.23
 
 - **Fix: "forbidden" in the browser instead of the editor (reported after the

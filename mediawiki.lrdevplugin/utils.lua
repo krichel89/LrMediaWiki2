@@ -11,6 +11,7 @@ local LrFunctionContext = import 'LrFunctionContext'
 local LrBinding = import 'LrBinding'
 local LrStringUtils = import 'LrStringUtils'
 local json = require 'JSON'
+local MediaWikiUtils = require 'MediaWikiUtils'
 
 local u = {}
 
@@ -18,20 +19,10 @@ local u = {}
 -- Write trace information to the logger.
 
 
-local logFilePath = _PLUGIN.path .. "utils.log"
-
+-- Goes to the plug-in's normal log, so only if logging is switched on. Until
+-- 2.1.24 a separate utils.log was always written next to the plug-in folder.
 function u.log( message )
-	-- myLogger:trace( message )
-    --LrDialogs.message( "FixFilename", message, "info" )
-
-    local logFile = io.open(logFilePath, "a")
-    if logFile then
-        logFile:write(os.date("[%Y-%m-%d %H:%M:%S] ") .. message .. "\n")
-        logFile:close()
-    --else
-        -- Zeige eine Fehlermeldung an, wenn die Datei nicht geöffnet werden kann
-        --LrDialogs.message("Fehler", "Die Logdatei konnte nicht geöffnet werden: " .. logFilePath, "critical")
-    end
+    MediaWikiUtils.trace(tostring(message))
 end
 
 
@@ -651,7 +642,7 @@ function u.renameFile(catalog, photo, newName)
 
         if success then
             -- Update the catalog to reflect the new file location
-            catalog:withWriteAccessDo("Update Photo Path", function()
+            MediaWikiUtils.writeCatalog(catalog, "Update Photo Path", function()
                 local newPhoto = catalog:findPhotoByPath(newPath)
                 if newPhoto then
                     catalog:setSelectedPhotos(newPhoto, {newPhoto})

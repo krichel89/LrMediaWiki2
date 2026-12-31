@@ -213,6 +213,11 @@ button.primary:hover{filter:brightness(1.1); color:#10262b}
   max-height:60vh; overflow:auto;
 }
 .preview .k{color:var(--accent)}
+#secDateiname{padding:.55rem .75rem; margin-bottom:.6rem}
+#secDateiname h2{font-size:.82rem; margin-bottom:.3rem}
+#secDateiname .rowline{gap:.3rem}
+#secDateiname input{min-width:0; padding:.3rem .45rem; font-size:.85rem}
+#secDateiname button{padding:.3rem .5rem; font-size:.82rem}
 .preview .c{color:var(--muted)}
 
 /* Fußleiste ---------------------------------------------------------------- */
@@ -336,20 +341,6 @@ footer .status.done{color:var(--accent)}
       </div>
     </section>
 
-    <!-- Dateiname ---------------------------------------------------------- -->
-    <section id="secDateiname">
-      <h2 data-i18n="fnTitle">Dateiname (Vorschlag)</h2>
-      <p class="hint" data-i18n="fnHint"></p>
-      <div class="rowline">
-        <input type="text" id="fnOut" readonly spellcheck="false">
-        <button id="fnCopy" class="primary" data-i18n="fnCopy">Kopieren</button>
-      </div>
-      <div class="rowline" style="margin-top:.5rem">
-        <button id="fnCopyDe" data-i18n="fnCopyDe">Deutsche Unterschrift kopieren</button>
-        <button id="fnCopyEn" data-i18n="fnCopyEn">Englische Unterschrift kopieren</button>
-      </div>
-    </section>
-
     <!-- Satzbau ------------------------------------------------------------ -->
     <section id="composeSection">
       <h2 data-i18n="composeTitle">Satzbau</h2>
@@ -371,6 +362,16 @@ footer .status.done{color:var(--accent)}
   <!-- Vorschau ------------------------------------------------------------- -->
   <div>
     <div class="preview">
+      <!-- File name suggestion: compact, directly above the preview -->
+      <section id="secDateiname">
+        <h2 data-i18n="fnTitle" data-i18n-title="fnHint">Dateiname (Vorschlag)</h2>
+        <div class="rowline">
+          <input type="text" id="fnOut" readonly spellcheck="false">
+          <button type="button" id="fnCopy" class="primary" data-i18n="fnCopy">Kopieren</button>
+          <button type="button" id="fnCopyDe" data-i18n-title="fnCopyDe">DE</button>
+          <button type="button" id="fnCopyEn" data-i18n-title="fnCopyEn">EN</button>
+        </div>
+      </section>
       <section style="margin-bottom:0">
         <h2 data-i18n="previewTitle">Das wird gespeichert</h2>
         <p class="hint" data-i18n="previewHint"></p>
@@ -406,7 +407,7 @@ footer .status.done{color:var(--accent)}
 
 <footer>
   <span class="status" id="status" data-i18n="ready">Bereit.</span>
-  <label class="allsel hidden" id="applyAllBox">
+  <label class="allsel hidden" id="applyAllBox" data-i18n-title="applyAllTip">
     <input type="checkbox" id="applyAll">
     <span id="applyAllText"></span>
   </label>
@@ -488,6 +489,8 @@ var STRINGS = {
     connPh: "Fügung, z. B. „bei der“",
     formPh: "Anzeigeform, falls gebeugt",
     applyAll: "auf alle {0} markierten Fotos",
+    applyAllTip: "Leere Felder ändern bei den übrigen Fotos nichts. Nur das aktive Foto bekommt den Stand genau so, wie er hier steht.",
+    answerLate: "Inzwischen ist ein anderer Stand geladen – die Antwort von Wikidata wurde verworfen.",
     wfNone: "(ohne Workflow)",
     wfWhere: "Keine Workflows. Die Datei zum Bearbeiten liegt hier:",
     wfFile: "Workflows bearbeiten in:",
@@ -588,8 +591,8 @@ var STRINGS = {
     fnHint: "Aus der englischen Unterschrift (ersatzweise der ersten vorhandenen), ohne Dateiendung und ohne Zeichen, die Commons in Dateinamen nicht erlaubt.",
     fnCopy: "Kopieren",
     fnCopied: "Dateiname kopiert.",
-    fnCopyDe: "Deutsche Unterschrift kopieren",
-    fnCopyEn: "Englische Unterschrift kopieren",
+    fnCopyDe: "Deutsche Unterschrift als Dateiname kopieren",
+    fnCopyEn: "Englische Unterschrift als Dateiname kopieren",
     fnCopiedLang: "Unterschrift ({0}) als Dateiname kopiert.",
     fnNoLang: "Keine Unterschrift in dieser Sprache.",
     fnNone: "(noch keine Unterschrift)",
@@ -625,6 +628,8 @@ var STRINGS = {
     connPh: "connector, e.g. “at the”",
     formPh: "display form, if inflected",
     applyAll: "to all {0} selected photos",
+    applyAllTip: "Empty fields change nothing on the other photos. Only the active photo gets exactly what is shown here.",
+    answerLate: "A different state has been loaded meanwhile – the answer from Wikidata was discarded.",
     wfNone: "(no workflow)",
     wfWhere: "No workflows. The file to edit is here:",
     wfFile: "Edit workflows in:",
@@ -725,8 +730,8 @@ var STRINGS = {
     fnHint: "Taken from the English caption (otherwise the first one present), without file extension and without characters Commons does not allow in file names.",
     fnCopy: "Copy",
     fnCopied: "File name copied.",
-    fnCopyDe: "Copy German caption",
-    fnCopyEn: "Copy English caption",
+    fnCopyDe: "Copy the German caption as file name",
+    fnCopyEn: "Copy the English caption as file name",
     fnCopiedLang: "Caption ({0}) copied as file name.",
     fnNoLang: "No caption in this language.",
     fnNone: "(no caption yet)",
@@ -821,6 +826,17 @@ var state = { depicts: [], createdDuring: null, categories: [], captions: [],
    und dann in COMPOSE hineingegeben. */
 var DETAILS = { labels: {}, sitelinks: {}, human: {}, conn: {}, form: {} };
 var dirty = false;
+
+/* Counts how often the CONTENT of the tab was replaced (another photo, revert,
+   clear). Answers from Wikidata arrive later; one that was asked for earlier
+   content must not be written into the new one. "Keep the set in this tab"
+   does not count: there the content stays the same. */
+var contentRev = 0;
+function answerIsLate(rev){
+  if (rev === contentRev) return false;
+  setStatus(t("answerLate"), dirty ? "dirty" : "");
+  return true;
+}
 
 /* Kategorien trennen NUR am Semikolon: Kategorienamen auf Commons enthalten
    haeufig ein Komma ("Films by X, Berlin"), und die Lightroom-Seite trennt
@@ -947,8 +963,6 @@ function load(){
   renderWorkflowNote();
   if (PAYLOAD.workflowsNote) setStatus(PAYLOAD.workflowsNote, "dirty");
   else if (WF.error) setStatus(t("wfBadFile", WF.error), "dirty");
-  /* Zuletzt, wenn state vollständig steht: der Vergleichspunkt. */
-  loadedCore = coreOut();
 }
 
 /* ---------------------------------------------------------------------------
@@ -1657,8 +1671,10 @@ function wireSets(){
     if (BRIDGE && !realState) { setStatus(t("noStateYet"), "dirty"); return; }
     var btn = this;
     btn.disabled = true;
+    var rev = contentRev;
     zeigtKategorien(function(ausser){
       btn.disabled = false;
+      if (answerIsLate(rev)) return;
       speichereSet(name, ausser);
     });
   });
@@ -1977,6 +1993,7 @@ function swapPerson(alt, neu){
     if (/^[a-z]{2}[a-z0-9-]*$/.test(l) && langs.indexOf(l) < 0) langs.push(l);
   });
   setStatus(t("searching"));
+  var rev = contentRev;
   api({ action:"wbgetentities", ids: alt.id + "|" + neu.id,
         props:"claims|labels|sitelinks",
         sitefilter: langs.slice(0, 20).map(COMPOSE.langToWiki)
@@ -2013,6 +2030,7 @@ function swapPerson(alt, neu){
   })
   .catch(function(){ return {}; })
   .then(function(info){
+    if (answerIsLate(rev)) return;
     var idx = -1;
     state.depicts.forEach(function(d, i){ if (d.id === alt.id) idx = i; });
     if (idx < 0) return;
@@ -2028,8 +2046,8 @@ function swapPerson(alt, neu){
 }
 
 function clearAll(){
+  contentRev++;
   swapIdx = -1;
-  forcedFields = null;
   state.depicts = []; state.createdDuring = null; state.categories = [];
   state.eventTemplate = ""; state.gallery = ""; state.freetext = "";
   state.captions.forEach(function(c){ c.text = ""; });
@@ -2589,7 +2607,9 @@ function composeAll(){
   if (state.createdDuring) ids.push(state.createdDuring.id);
 
   setStatus(t("composeBusy"));
+  var rev = contentRev;
   fetchDetails(ids, langs).then(function(){
+    if (answerIsLate(rev)) return;
     DETAILS.conn = state.connectors;
     DETAILS.form = state.forms;
     state.captions.forEach(function(c){
@@ -2835,9 +2855,11 @@ function suggestCategories(){
   btn.disabled = true;
   var old = btn.textContent;
   btn.textContent = t("searching");
+  var rev = contentRev;
   api({ action:"wbgetentities", ids:ids.slice(0,50).join("|"),
         props:"claims|sitelinks", sitefilter:"commonswiki" })
   .then(function(d){
+    if (answerIsLate(rev)) return;
     var ents = d.entities || {}, added = 0, ohne = [];
     var have = {};
     state.categories.forEach(function(c){ have[c.toLowerCase()] = true; });
@@ -2975,46 +2997,6 @@ function coreOut(){
   };
 }
 
-/* Zustand direkt nach dem Laden. Wird beim Speichern gegen den aktuellen
-   verglichen: nur was sich WIRKLICH unterscheidet, darf auf die übrigen
-   markierten Fotos geschrieben werden. Ohne das trug der Haken „auf alle
-   markierten" auch unberührte Felder weiter - bei drei verschiedenen
-   Motiven genau das Falsche. */
-var loadedCore = null;
-
-/* Felder, die nach einem Fotowechsel mit „Satz behalten“ ausdruecklich auf
-   ALLE markierten Fotos geschrieben werden sollen, auch wenn sie zufaellig
-   mit dem Stand des aktiven Fotos uebereinstimmen. Sonst bekaeme das aktive
-   Foto den Satz und die uebrigen nur die Unterschiede zu IHM. Leere Felder
-   zaehlen nicht mit: sie wuerden vorhandene Eintraege der anderen Fotos
-   loeschen, ohne dass jemand das verlangt haette. */
-var forcedFields = null;
-
-function changedFields(){
-  var now = coreOut();
-  var was = loadedCore || {};
-  var ch = {
-    depicts:       now.depicts       !== (was.depicts || ""),
-    createdDuring: now.createdDuring !== (was.createdDuring || ""),
-    categories:    now.categories    !== (was.categories || ""),
-    captions:      JSON.stringify(now.captions) !== JSON.stringify(was.captions || {}),
-    freetext:      now.freetext      !== (was.freetext || ""),
-    eventTemplate: now.eventTemplate !== (was.eventTemplate || ""),
-    gallery:       now.gallery       !== (was.gallery || "")
-  };
-  if (forcedFields) {
-    Object.keys(forcedFields).forEach(function(k){
-      if (forcedFields[k]) ch[k] = true;
-    });
-  }
-  /* description_all wird aus Unterschriften, Zeigt, Entstanden bei und
-     Freitext zusammengesetzt - es gilt als geändert, sobald eines davon
-     sich geändert hat. Die Kategorien stehen NICHT darin. */
-  ch.wikitext = ch.depicts || ch.createdDuring || ch.captions || ch.freetext
-              || ch.eventTemplate || ch.gallery;
-  return ch;
-}
-
 function payloadOut(){
   var core = coreOut();
   var caps = core.captions;
@@ -3039,10 +3021,10 @@ function payloadOut(){
     /* nur, wenn in diesem Tab geaendert - sonst bleiben die Sets in
        Lightroom unangetastet (ein alter Tab ueberschreibt nichts) */
     eventSets: setsChanged ? (SETS || []) : undefined,
-    wikitext: buildWikitext(),
-    /* Welche Felder der Nutzer seit dem Öffnen angefasst hat. Das aktive
-       Foto bekommt immer alles; die übrigen markierten nur diese hier. */
-    changed: changedFields()
+    /* The active photo gets exactly this. For the other selected photos
+       Lightroom takes every FILLED field and leaves theirs alone where a
+       field is empty here (MediaWikiSdcData.mergeForOther). */
+    wikitext: buildWikitext()
   };
 }
 
@@ -3128,16 +3110,14 @@ var realState = false;
 /* Uebernimmt einen von Lightroom geschickten Zustand. */
 function adoptState(p, kept){
   realState = true;
+  if (!kept) contentRev++;
   PAYLOAD = p;
   load();
   dirty = false;
   swapIdx = -1;
-  forcedFields = null;
   if (kept) {
     /* „Satz im Tab behalten“: der Inhalt des vorigen Fotos wird ueber das
-       neue gelegt. loadedCore bleibt der Stand des NEUEN Fotos, damit beim
-       Speichern als geaendert gilt, was sich gegenueber diesem Foto
-       unterscheidet. */
+       neue gelegt. */
     state.depicts = kept.depicts; state.createdDuring = kept.createdDuring;
     state.categories = kept.categories; state.captions = kept.captions;
     state.freetext = kept.freetext; state.eventTemplate = kept.eventTemplate;
@@ -3146,14 +3126,6 @@ function adoptState(p, kept){
     /* Bei einer neuen Mehrfachauswahl gehoert der Satz zu ALLEN markierten
        Fotos - dafuer ist der Wechsel gedacht. Abschalten bleibt moeglich. */
     state.applyToAll = photoCount() > 1;
-    var kc = coreOut();
-    forcedFields = {
-      depicts: kc.depicts !== "", createdDuring: kc.createdDuring !== "",
-      categories: kc.categories !== "",
-      captions: Object.keys(kc.captions).length > 0,
-      freetext: kc.freetext !== "", eventTemplate: kc.eventTemplate !== "",
-      gallery: kc.gallery !== ""
-    };
     touch();
   } else if (applyWorkflowPrefill()) touch();
   renderAll();
@@ -3309,7 +3281,6 @@ function saveViaBridge(){
   }).then(function(r){
     if (!r.ok) throw new Error("HTTP " + r.status);
     dirty = false;
-    forcedFields = null;
     setStatus(t("savedLive"), "done");
     showDone(t("savedLiveLong"), buildWikitext());
   }).catch(function(){
@@ -3439,7 +3410,8 @@ function init(){
   });
 
   document.getElementById("revertBtn").addEventListener("click", function(){
-    load(); dirty = false; forcedFields = null; renderAll();
+    contentRev++;
+    load(); dirty = false; renderAll();
     document.getElementById("donePanel").classList.remove("open");
     setStatus(t("reverted"));
   });
@@ -3499,8 +3471,9 @@ function init(){
       .then(function(r){ return r.json(); })
       .then(function(env){
         if (env && env.state) {
-          BRIDGE.rev = env.rev;
-          adoptState(env.state);
+          /* Same path as the event stream: whichever answer comes second
+             must not overwrite what was typed in between. */
+          onBridgeState(env);
           UI = pickUiLang();
           document.getElementById("uiLang").value = UI;
           applyStrings();

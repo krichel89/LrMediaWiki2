@@ -115,7 +115,7 @@ LrFunctionContext.callWithContext( 'dialogExample', function( context )
         local data = LrTasks.startAsyncTask(function()
             local data = ''
 
-            catalog:withWriteAccessDo('Set MetaData', function()
+            MediaWikiUtils.writeCatalog(catalog, 'Set MetaData', function()
             
                 for key,photo in pairs(photos) do 
                     

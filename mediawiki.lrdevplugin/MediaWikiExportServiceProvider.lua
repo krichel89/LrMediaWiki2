@@ -78,6 +78,13 @@ local function photoCategories(fields)
 	return out
 end
 
+-- Did the user cancel (as opposed to: something failed)? Neither call pauses,
+-- so plain pcall is fine; it covers SDK versions without the function.
+local function isCanceled(err)
+	local ok, canceled = pcall(function() return LrErrors.isCanceledError(err) end)
+	return ok and canceled == true
+end
+
 local fillFieldsByFile = function(propertyTable, photo, useLocationInfo)
 	-- All decisions done by this function should be documented at user's guide.
 	local artworkParameters = { -- Parameters of infobox template "Artwork"
@@ -224,6 +231,9 @@ local fillFieldsByFile = function(propertyTable, photo, useLocationInfo)
 		location = location .. '}}' -- close Location template
 		locationTemplate = location
 	end
+	-- Asked BEFORE the location is prepended: coordinates alone are no
+	-- description.
+	exportFields.has_description = MediaWikiUtils.isStringFilled(exportFields['description_all'])
 	-- Prepend location template to description_all if present
 	if MediaWikiUtils.isStringFilled(locationTemplate) then
 		if MediaWikiUtils.isStringFilled(exportFields['description_all']) then
@@ -742,198 +752,202 @@ MediaWikiExportServiceProvider.processRenderedPhotos = function(functionContext,
 
 	local useLocationInfo = getUseLocationInfo(exportContext.propertyTable)
 
+	-- Structured data (captions + claims) of ONE uploaded file. PAUSING;
+	-- throws if anything goes wrong.
+	local function publishStructuredData(filledExportFields, structuredData, uploadedName, fileExisted)
+		-- Attach structuredData extracted from description_all to filledExportFields
+		filledExportFields.structuredData = structuredData or {}
+		-- Set all structured data (labels + claims) in a single API call
+		local sd = filledExportFields.structuredData or {}
+		-- Per-photo sidebar fields (Metadata panel) take priority over any
+		-- depicts=/created_during= line in description_all. The batch-level
+		-- default below only applies if neither of them is set.
+		if MediaWikiUtils.isStringFilled(filledExportFields.depicts) then
+			sd.depicts = filledExportFields.depicts
+		end
+		if MediaWikiUtils.isStringFilled(filledExportFields.created_during) then
+			sd.created_during = filledExportFields.created_during
+		end
+		-- Merge batch-level SDC defaults from the export dialog:
+		-- creator (P170), copyright (P6216), license (P275) and
+		-- created during (P10408). A value set per file via
+		-- description_all takes priority over the batch default.
+		if not MediaWikiUtils.isStringFilled(sd.creator) then
+			sd.creator = normalizeSdcQid(exportSettings.sdc_creator)
+		end
+		if not MediaWikiUtils.isStringFilled(sd.copyright) then
+			sd.copyright = normalizeSdcQid(exportSettings.sdc_copyright)
+		end
+		if not MediaWikiUtils.isStringFilled(sd.license) then
+			sd.license = normalizeSdcQid(exportSettings.sdc_license)
+		end
+		if not MediaWikiUtils.isStringFilled(sd.created_during) then
+			sd.created_during = normalizeSdcQid(exportSettings.sdc_created_during)
+		end
+		-- A file has structured data if it has any caption (en from the
+		-- caption_en field or any caption_XX language), or any claim.
+		local hasAnyCaption = MediaWikiUtils.isStringFilled(filledExportFields.caption_en)
+		if not hasAnyCaption then
+			for k, v in pairs(sd) do
+				if k:match('^caption_') and MediaWikiUtils.isStringFilled(v) then
+					hasAnyCaption = true
+					break
+				end
+			end
+		end
+		local hasStructuredData =
+			hasAnyCaption
+			or MediaWikiUtils.isStringFilled(sd.creator)
+			or MediaWikiUtils.isStringFilled(sd.copyright)
+			or MediaWikiUtils.isStringFilled(sd.license)
+			or MediaWikiUtils.isStringFilled(sd.created_during)
+			or MediaWikiUtils.isStringFilled(sd.depicts)
+		if hasStructuredData then
+			MediaWikiInterface.wbSetStructuredData(filledExportFields, uploadedName, fileExisted)
+		end
+	end
+
+	-- Uploads ONE photo. PAUSING; throws on errors. The caller catches them,
+	-- so that one bad photo no longer ends the export for all others.
+	--   result.uploadedName  set as soon as the file is on the wiki
+	--   result.message       why it was not uploaded / what failed afterwards
+	--   result.stop          do not start any further photo
+	local function processPhoto(photo, path, result)
+		local catalog = photo.catalog
+		-- The same table the preview uses, so both show the same fields.
+		local filledExportFields = fillFieldsByFile(exportSettings, photo, useLocationInfo)
+		local fileDescription, success, arguments =
+			MediaWikiInterface.buildFileDescription(filledExportFields, photo)
+		if success == false then
+			result.message = LOC("$$$/LrMediaWiki/Export/CancelMessage=The export failed due to empty variable or faulty placeholder name.")
+			result.stop = true
+			return
+		end
+		local structuredData = arguments and arguments.structuredData or {}
+
+		-- ensure that the target file name does not contain a series of spaces or
+		-- underscores (as this would cause the upload to fail without a proper
+		-- error message)
+		local fileName = string.gsub(LrPathUtils.leafName(path), '[ _]+', '_')
+		local hasDescription = filledExportFields.has_description
+		-- Event-set check: does a category of the export dialog belong to a
+		-- DIFFERENT set than the photo's own categories (e.g. "... at the
+		-- Cannes Film Festival 2026" in the dialog, Frankfurt Book Fair set
+		-- on the photo)? Asked once per export; "no" skips such photos.
+		local conflictMessage = nil
+		local conflict = MediaWikiUtils.setCategoryConflict(
+			splitCategories(exportSettings.info_categories),
+			photoCategories(filledExportFields), eventSets)
+		if conflict then
+			if setConflictAnswer == nil then
+				setConflictAnswer = LrDialogs.confirm(
+					LOC("$$$/LrMediaWiki/Export/SetConflictTitle=The export dialog has a category of another event set"),
+					LOC("$$$/LrMediaWiki/Export/SetConflictText=The category \"^1\" in the export dialog belongs to the set \"^2\", but the photo (^3) carries categories of the set \"^4\". Remove it from the export dialog and keep it in the set instead.",
+						conflict.category, conflict.dialogSet, fileName, conflict.photoSet),
+					LOC "$$$/LrMediaWiki/Export/SetConflictUpload=Upload anyway",
+					LOC "$$$/LrMediaWiki/Export/SetConflictSkip=Do not upload")
+			end
+			if setConflictAnswer ~= 'ok' then
+				conflictMessage = LOC("$$$/LrMediaWiki/Export/SetConflictSkipped=Not uploaded: the category \"^1\" of the export dialog belongs to the set \"^2\", the photo to the set \"^3\".",
+					conflict.category, conflict.dialogSet, conflict.photoSet)
+			end
+		end
+		if conflictMessage then
+			result.message = conflictMessage
+			return
+		end
+
+		-- The access token lives a few hours; long exports outlast it.
+		MediaWikiInterface.refreshLogin()
+		local message, uploadedName, fileExisted = MediaWikiInterface.uploadFile(path,
+			fileDescription, hasDescription, fileName, exportSettings.info_mode, updateCommentForAll)
+		if message or not uploadedName then
+			result.message = message or LOC("$$$/LrMediaWiki/Interface/UploadFailed=Upload failed: ^1", '?')
+			return
+		end
+		-- From here on the file IS on the wiki. Everything below uses
+		-- uploadedName, never fileName: after "Rename" they differ, and
+		-- fileName then belongs to somebody else's file.
+		result.uploadedName = uploadedName
+
+		-- file entry for the gallery (fileName + caption_en)
+		local captionForGallery = filledExportFields.caption_en or ''
+		if captionForGallery == '' then
+			captionForGallery = structuredData.caption_en or ''
+		end
+		-- A gallery= line of the photo (event set) wins over the gallery
+		-- field of the export dialog.
+		fileEntries[#fileEntries + 1] = {
+			fileName = uploadedName,
+			caption = captionForGallery,
+			gallery = MediaWikiUtils.trim(structuredData.gallery or ''),
+		}
+
+		-- Clear cached token after upload so structured data calls get a fresh token
+		MediaWikiApi.clearEditToken()
+		if MediaWikiUtils.getStructuredData() then -- Only if structured data is supported by the server
+			local ok, err = LrTasks.pcall(publishStructuredData, filledExportFields,
+				structuredData, uploadedName, fileExisted)
+			if not ok then
+				if isCanceled(err) then error(err, 0) end
+				result.message = LOC("$$$/LrMediaWiki/Export/StructuredDataFailed=The file was uploaded as \"^1\", but its structured data could not be saved: ^2",
+					uploadedName, tostring(err))
+			end
+		end
+		-- create new snapshot if the upload was successful
+		if MediaWikiUtils.getCreateSnapshots() then
+			local currentTimeStamp = LrDate.currentTime()
+			local currentDate = LrDate.formatShortDate(currentTimeStamp)
+			local currentTime = LrDate.formatShortTime(currentTimeStamp)
+			local snapshotTitle = LOC("$$$/LrMediaWiki/Export/Snapshot=MediaWiki export, ^1 ^2, ^3", currentDate, currentTime, exportSettings.api_path)
+			MediaWikiUtils.writeCatalog(catalog, 'CreateDevelopSnapshot', function(context) -- luacheck: ignore context
+				photo:createDevelopSnapshot(snapshotTitle, true)
+			end)
+		end
+
+		-- mark image with color label
+		local color = MediaWikiUtils.getExportColor()
+		if color ~= nil then
+			MediaWikiUtils.writeCatalog(catalog, 'SetColorLabel', function(context) -- luacheck: ignore context
+				photo:setRawMetadata('colorNameForLabel', color)
+			end)
+		end
+
+		-- add configured export keyword
+		local keyword = MediaWikiUtils.getExportKeyword()
+		if MediaWikiUtils.isStringFilled(keyword) then
+			MediaWikiUtils.writeCatalog(catalog, 'AddExportKeyword', function(context) -- luacheck: ignore context
+				photo:addKeyword(catalog:createKeyword(keyword, {}, false, nil, true))
+			end)
+		end
+
+		-- Small delay to avoid hitting rate limits (429)
+		LrTasks.sleep(0.5)
+	end
+
 	-- iterate over photos
 	for i, rendition in exportContext:renditions() do -- luacheck: ignore i
 		-- render photo
-		local success, pathOrMessage = rendition:waitForRender()
-		if success then
-			local photo = rendition.photo
-			local catalog = photo.catalog
-			-- do upload to MediaWiki
-			local artworkParameters = { -- Parameters of infobox template "Artwork" without "description" and "permission"
-				artist = '',
-				title = '',
-				date = '',
-				medium = '',
-				dimensions = '',
-				institution = '',
-				department = '',
-				accessionNumber = '',
-				placeOfCreation = '',
-				placeOfDiscovery = '',
-				objectHistory = '',
-				exhibitionHistory = '',
-				creditLine = '',
-				inscriptions = '',
-				notes = '',
-				references = '',
-				wikidata = '',
-			}
-			local objectPhotoParameters = { -- Parameters of infobox template "Object photo" without "description" and "permission"
-				object = '',
-				detail = '',
-				detailPosition = '',
-			}
-			local exportFields = { -- Fields set at export dialog, ordered by UI
-				info_template = exportSettings.info_template,
-				info_mode = exportSettings.info_mode,
-				info_language = exportSettings.info_language,
-				info_source = exportSettings.info_source,
-				info_author = exportSettings.info_author,
-				info_permission = exportSettings.info_permission,
-				info_license = exportSettings.info_license,
-				info_templates = exportSettings.info_templates,
-				info_categories = exportSettings.info_categories,
-				-- fields by file, to be filled by fillFieldsByFile()
-				caption_en = '',
-				['description_all'] = '',
-				categories = '',
-				art = artworkParameters, -- Parameters of infobox template "Artwork"
-				objectPhoto = objectPhotoParameters, -- Parameters of infobox template "Object photo"
-			}
-
-			local filledExportFields = fillFieldsByFile(exportFields, photo, useLocationInfo)
-			local fileDescription, arguments
-			fileDescription, success, arguments = MediaWikiInterface.buildFileDescription(filledExportFields, photo)
-
-			if success == false then
-				local mesg = LOC("$$$/LrMediaWiki/Export/CancelMessage=The export failed due to empty variable or faulty placeholder name.")
-				rendition:uploadFailed(mesg)
-				return -- Stop any further export, neither this one nor other in the queue
-			end
-
-			-- ensure that the target file name does not contain a series of spaces or
-			-- underscores (as this would cause the upload to fail without a proper
-			-- error message)
-			local fileName = string.gsub(LrPathUtils.leafName(pathOrMessage), '[ _]+', '_')
-			local hasDescription = MediaWikiUtils.isStringFilled(filledExportFields['description_all'])
-			-- Event-set check: does a category of the export dialog belong to a
-			-- DIFFERENT set than the photo's own categories (e.g. "... at the
-			-- Cannes Film Festival 2026" in the dialog, Frankfurt Book Fair set
-			-- on the photo)? Asked once per export; "no" skips such photos.
-			local conflictMessage = nil
-			local conflict = MediaWikiUtils.setCategoryConflict(
-				splitCategories(exportSettings.info_categories),
-				photoCategories(filledExportFields), eventSets)
-			if conflict then
-				if setConflictAnswer == nil then
-					setConflictAnswer = LrDialogs.confirm(
-						LOC("$$$/LrMediaWiki/Export/SetConflictTitle=The export dialog has a category of another event set"),
-						LOC("$$$/LrMediaWiki/Export/SetConflictText=The category \"^1\" in the export dialog belongs to the set \"^2\", but the photo (^3) carries categories of the set \"^4\". Remove it from the export dialog and keep it in the set instead.",
-							conflict.category, conflict.dialogSet, fileName, conflict.photoSet),
-						LOC "$$$/LrMediaWiki/Export/SetConflictUpload=Upload anyway",
-						LOC "$$$/LrMediaWiki/Export/SetConflictSkip=Do not upload")
-				end
-				if setConflictAnswer ~= 'ok' then
-					conflictMessage = LOC("$$$/LrMediaWiki/Export/SetConflictSkipped=Not uploaded: the category \"^1\" of the export dialog belongs to the set \"^2\", the photo to the set \"^3\".",
-						conflict.category, conflict.dialogSet, conflict.photoSet)
-				end
-			end
-			local message = conflictMessage or MediaWikiInterface.uploadFile(pathOrMessage, fileDescription, hasDescription, fileName, exportSettings.info_mode, updateCommentForAll)
-			if message then
-				rendition:uploadFailed(message)
-			else
-				-- Clear cached token after upload so structured data calls get a fresh token
-				MediaWikiApi.clearEditToken()
-				-- publish structured data (captions + claims)
-				if MediaWikiUtils.getStructuredData() then -- Only if structured data is supported by the server
-					-- Attach structuredData extracted from description_all to filledExportFields
-					filledExportFields.structuredData = arguments.structuredData or {}
-					-- Set all structured data (labels + claims) in a single API call
-					local sd = filledExportFields.structuredData or {}
-					-- Per-photo sidebar fields (Metadata panel) take priority over any
-					-- depicts=/created_during= line in description_all. The batch-level
-					-- default below only applies if neither of them is set.
-					if MediaWikiUtils.isStringFilled(filledExportFields.depicts) then
-						sd.depicts = filledExportFields.depicts
-					end
-					if MediaWikiUtils.isStringFilled(filledExportFields.created_during) then
-						sd.created_during = filledExportFields.created_during
-					end
-					-- Merge batch-level SDC defaults from the export dialog:
-					-- creator (P170), copyright (P6216), license (P275) and
-					-- created during (P10408). A value set per file via
-					-- description_all takes priority over the batch default.
-					if not MediaWikiUtils.isStringFilled(sd.creator) then
-						sd.creator = normalizeSdcQid(exportSettings.sdc_creator)
-					end
-					if not MediaWikiUtils.isStringFilled(sd.copyright) then
-						sd.copyright = normalizeSdcQid(exportSettings.sdc_copyright)
-					end
-					if not MediaWikiUtils.isStringFilled(sd.license) then
-						sd.license = normalizeSdcQid(exportSettings.sdc_license)
-					end
-					if not MediaWikiUtils.isStringFilled(sd.created_during) then
-						sd.created_during = normalizeSdcQid(exportSettings.sdc_created_during)
-					end
-					-- A file has structured data if it has any caption (en from the
-					-- caption_en field or any caption_XX language), or any claim.
-					local hasAnyCaption = MediaWikiUtils.isStringFilled(filledExportFields.caption_en)
-					if not hasAnyCaption then
-						for k, v in pairs(sd) do
-							if k:match('^caption_') and MediaWikiUtils.isStringFilled(v) then
-								hasAnyCaption = true
-								break
-							end
-						end
-					end
-					local hasStructuredData =
-						hasAnyCaption
-						or MediaWikiUtils.isStringFilled(sd.creator)
-						or MediaWikiUtils.isStringFilled(sd.copyright)
-						or MediaWikiUtils.isStringFilled(sd.license)
-						or MediaWikiUtils.isStringFilled(sd.created_during)
-						or MediaWikiUtils.isStringFilled(sd.depicts)
-					if hasStructuredData then
-						message = MediaWikiInterface.wbSetStructuredData(filledExportFields, fileName)
-						if message then
-							rendition:uploadFailed(message)
-						end
-					end
-				end
-				-- create new snapshot if the upload was successful
-				if MediaWikiUtils.getCreateSnapshots() then
-					local currentTimeStamp = LrDate.currentTime()
-					local currentDate = LrDate.formatShortDate(currentTimeStamp)
-					local currentTime = LrDate.formatShortTime(currentTimeStamp)
-					local snapshotTitle = LOC("$$$/LrMediaWiki/Export/Snapshot=MediaWiki export, ^1 ^2, ^3", currentDate, currentTime, exportSettings.api_path)
-					catalog:withWriteAccessDo('CreateDevelopSnapshot', function(context) -- luacheck: ignore context
-						photo:createDevelopSnapshot(snapshotTitle, true)
-					end)
-				end
-
-				-- mark image with color label
-				local color = MediaWikiUtils.getExportColor()
-				if color ~= nil then
-					catalog:withWriteAccessDo('SetColorLabel', function(context) -- luacheck: ignore context
-						photo:setRawMetadata('colorNameForLabel', color); 
-					end)
-				end
-
-				-- add configured export keyword
-				local keyword = MediaWikiUtils.getExportKeyword()
-				if MediaWikiUtils.isStringFilled(keyword) then
-					catalog:withWriteAccessDo('AddExportKeyword', function(context) -- luacheck: ignore context
-						photo:addKeyword(catalog:createKeyword(keyword, {}, false, nil, true))
-					end)
-				end
-
-				-- Small delay to avoid hitting rate limits (429)
-				LrTasks.sleep(0.5)
-				-- file entry for gallery creation (fileName + caption_en)
-				local captionForGallery = filledExportFields.caption_en or ''
-				if captionForGallery == '' and arguments and arguments.structuredData then
-					captionForGallery = arguments.structuredData.caption_en or ''
-				end
-				-- A gallery= line of the photo (event set) wins over the
-				-- gallery field of the export dialog.
-				local ownGallery = ''
-				if arguments and arguments.structuredData then
-					ownGallery = MediaWikiUtils.trim(arguments.structuredData.gallery or '')
-				end
-				fileEntries[#fileEntries + 1] = { fileName = fileName, caption = captionForGallery, gallery = ownGallery }
-			end
+		local rendered, pathOrMessage = rendition:waitForRender()
+		if rendered then
+			local result = {}
+			-- LrTasks.pcall, not pcall: everything in there pauses.
+			local ok, err = LrTasks.pcall(processPhoto, rendition.photo, pathOrMessage, result)
 			LrFileUtils.delete(pathOrMessage)
+			if not ok then
+				if isCanceled(err) then error(err, 0) end
+				if result.uploadedName then
+					result.message = LOC("$$$/LrMediaWiki/Export/AfterUploadFailed=The file was uploaded as \"^1\", but a later step failed: ^2",
+						result.uploadedName, tostring(err))
+				else
+					result.message = tostring(err)
+				end
+				MediaWikiUtils.trace('Export: ' .. result.message)
+			end
+			if result.message then
+				rendition:uploadFailed(result.message)
+			end
+			if result.stop then break end -- the galleries below are still updated
 		else
 			-- rendering failed --> report failure
 			rendition:uploadFailed(pathOrMessage)
@@ -959,6 +973,13 @@ MediaWikiExportServiceProvider.processRenderedPhotos = function(functionContext,
 					order[#order + 1] = substituted
 				end
 				groups[substituted][#groups[substituted] + 1] = entry
+			end
+		end
+		if #order > 0 then
+			-- Not fatal: addToGallery reports by itself if it cannot write.
+			local ok, err = LrTasks.pcall(MediaWikiInterface.refreshLogin)
+			if not ok then
+				MediaWikiUtils.trace('Export: login not renewed before the gallery: ' .. tostring(err))
 			end
 		end
 		for _, name in ipairs(order) do

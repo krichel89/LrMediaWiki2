@@ -19,7 +19,7 @@ local LrTasks = import 'LrTasks'
 
 local MediaWikiSdcBridge = require 'MediaWikiSdcBridge'
 
-local TITLE = 'LrMediaWiki2 – Hintergrund-App'
+local TITLE = LOC("$$$/LrMediaWiki/Bridge/Title=LrMediaWiki2 – background app")
 
 -- Die beiden Zustaende sind VERSCHIEDENE Dinge, und genau daran ist der alte
 -- Text gescheitert ("Zustand: eingeschaltet" direkt neben "Laeuft gerade
@@ -35,41 +35,31 @@ local TITLE = 'LrMediaWiki2 – Hintergrund-App'
 local function statusText()
 	local lines = {}
 
-	lines[#lines + 1] = 'Die Hintergrund-App lässt die Editorseite offen und'
-	lines[#lines + 1] = 'beim Fotowechsel mitziehen.'
+	lines[#lines + 1] = LOC("$$$/LrMediaWiki/Bridge/About=The background app keeps the editor page open and lets it^nfollow the photo selection.")
 	lines[#lines + 1] = ''
 
 	if MediaWikiSdcBridge.isEnabled() then
-		lines[#lines + 1] = 'Dauerhaft eingeschaltet:  JA'
-		lines[#lines + 1] = '  (startet automatisch mit Lightroom)'
+		lines[#lines + 1] = LOC("$$$/LrMediaWiki/Bridge/EnabledYes=Switched on permanently: YES^n  (starts automatically with Lightroom)")
 	else
-		lines[#lines + 1] = 'Dauerhaft eingeschaltet:  NEIN'
-		lines[#lines + 1] = '  (startet nicht von selbst)'
+		lines[#lines + 1] = LOC("$$$/LrMediaWiki/Bridge/EnabledNo=Switched on permanently: NO^n  (does not start by itself)")
 	end
 
 	if MediaWikiSdcBridge.running and MediaWikiSdcBridge.port then
-		lines[#lines + 1] = 'Jetzt aktiv:              JA, Port '
-			.. tostring(MediaWikiSdcBridge.port)
-		lines[#lines + 1] = '  Offene Editorseiten: '
-			.. tostring(MediaWikiSdcBridge.subscribers or 0)
+		lines[#lines + 1] = LOC("$$$/LrMediaWiki/Bridge/ActiveYes=Active now: YES, port ^1^n  Open editor pages: ^2", 
+			tostring(MediaWikiSdcBridge.port), tostring(MediaWikiSdcBridge.subscribers or 0))
 	else
-		lines[#lines + 1] = 'Jetzt aktiv:              NEIN'
-		lines[#lines + 1] = '  (in dieser Lightroom-Sitzung läuft sie nicht)'
+		lines[#lines + 1] = LOC("$$$/LrMediaWiki/Bridge/ActiveNo=Active now: NO^n  (not running in this Lightroom session)")
 	end
 
 	if MediaWikiSdcBridge.lastError then
 		lines[#lines + 1] = ''
-		lines[#lines + 1] = 'Letzter Fehler: ' .. tostring(MediaWikiSdcBridge.lastError)
+		lines[#lines + 1] = LOC("$$$/LrMediaWiki/Bridge/LastError=Last error: ^1", tostring(MediaWikiSdcBridge.lastError))
 	end
 
 	lines[#lines + 1] = ''
-	lines[#lines + 1] = 'Ist sie nicht aktiv, funktioniert der SDC-Editor'
-	lines[#lines + 1] = 'weiter über den Dateiweg. Die Seite kann dann nur'
-	lines[#lines + 1] = 'nicht beim Fotowechsel mitziehen, und eine schon'
-	lines[#lines + 1] = 'offene Seite meldet selbst, dass sie veraltet ist.'
+	lines[#lines + 1] = LOC("$$$/LrMediaWiki/Bridge/WithoutApp=While it is not active, the SDC editor still works through the^nfile route. The page then just cannot follow the selection, and a^npage already open says itself that it is out of date.")
 	lines[#lines + 1] = ''
-	lines[#lines + 1] = 'Protokoll der App:'
-	lines[#lines + 1] = tostring(MediaWikiSdcBridge.bridgeLogPath())
+	lines[#lines + 1] = LOC("$$$/LrMediaWiki/Bridge/LogFile=Log file of the app:^n^1", tostring(MediaWikiSdcBridge.bridgeLogPath()))
 
 	return table.concat(lines, '\n')
 end
@@ -85,17 +75,17 @@ LrTasks.startAsyncTask(function()
 	-- starten", und daran war nicht zu erkennen, was womit passiert.
 	local action, other
 	if not enabled then
-		action = 'Dauerhaft einschalten und jetzt starten'
+		action = LOC("$$$/LrMediaWiki/Bridge/ActEnable=Switch on permanently and start now")
 		other = nil
 	elseif running then
-		action = 'Dauerhaft ausschalten und anhalten'
-		other = 'Editorseite öffnen'
+		action = LOC("$$$/LrMediaWiki/Bridge/ActDisableStop=Switch off permanently and stop")
+		other = LOC("$$$/LrMediaWiki/Bridge/ActOpen=Open the editor page")
 	else
-		action = 'Jetzt starten (bleibt eingeschaltet)'
-		other = 'Dauerhaft ausschalten'
+		action = LOC("$$$/LrMediaWiki/Bridge/ActStart=Start now (stays switched on)")
+		other = LOC("$$$/LrMediaWiki/Bridge/ActDisable=Switch off permanently")
 	end
 
-	local choice = LrDialogs.confirm(TITLE, statusText(), action, 'Schließen', other)
+	local choice = LrDialogs.confirm(TITLE, statusText(), action, LOC("$$$/LrMediaWiki/Bridge/ActClose=Close"), other)
 
 	if choice == 'cancel' then
 		return
@@ -106,15 +96,13 @@ LrTasks.startAsyncTask(function()
 		-- ensureRunning pauses – no pcall.
 		if MediaWikiSdcBridge.ensureRunning() then
 			LrDialogs.message(TITLE,
-				'Die Hintergrund-App läuft auf Port '
-				.. tostring(MediaWikiSdcBridge.port) .. '.\n\n'
-				.. 'Der SDC-Editor öffnet sich ab jetzt über sie und zieht beim '
-				.. 'Fotowechsel mit.', 'info')
+				LOC("$$$/LrMediaWiki/Bridge/Started=The background app is running on port ^1.^n^nFrom now on the SDC editor opens through it and follows the photo selection.", 
+					tostring(MediaWikiSdcBridge.port)), 'info')
 		else
 			MediaWikiSdcBridge.setEnabled(false)
 			LrDialogs.message(TITLE,
-				'Der Start ist fehlgeschlagen, die App bleibt ausgeschaltet.\n\n'
-				.. tostring(MediaWikiSdcBridge.lastError or 'Grund unbekannt.'),
+				LOC("$$$/LrMediaWiki/Bridge/StartFailedOff=Starting failed, the app stays switched off.^n^n^1", 
+					tostring(MediaWikiSdcBridge.lastError or '?')),
 				'critical')
 		end
 		return
@@ -125,8 +113,7 @@ LrTasks.startAsyncTask(function()
 			MediaWikiSdcBridge.setEnabled(false)
 			MediaWikiSdcBridge.stop()
 			LrDialogs.message(TITLE,
-				'Ausgeschaltet. Die App beendet sich von selbst, sobald die '
-				.. 'Lebenszeichen aus Lightroom ausbleiben.', 'info')
+				LOC("$$$/LrMediaWiki/Bridge/StoppedSoon=Switched off. The app ends by itself within about three minutes, once it no longer hears from Lightroom."), 'info')
 		elseif choice == 'other' then
 			local url = MediaWikiSdcBridge.editorUrl()
 			if url then
@@ -140,16 +127,16 @@ LrTasks.startAsyncTask(function()
 	if choice == 'ok' then
 		if MediaWikiSdcBridge.ensureRunning() then
 			LrDialogs.message(TITLE,
-				'Gestartet auf Port ' .. tostring(MediaWikiSdcBridge.port) .. '.', 'info')
+				LOC("$$$/LrMediaWiki/Bridge/StartedShort=Started on port ^1.", tostring(MediaWikiSdcBridge.port)), 'info')
 		else
 			LrDialogs.message(TITLE,
-				'Der Start ist fehlgeschlagen.\n\n'
-				.. tostring(MediaWikiSdcBridge.lastError or 'Grund unbekannt.'),
+				LOC("$$$/LrMediaWiki/Bridge/StartFailed=Starting failed.^n^n^1", 
+					tostring(MediaWikiSdcBridge.lastError or '?')),
 				'critical')
 		end
 	elseif choice == 'other' then
 		MediaWikiSdcBridge.setEnabled(false)
 		MediaWikiSdcBridge.stop()
-		LrDialogs.message(TITLE, 'Ausgeschaltet.', 'info')
+		LrDialogs.message(TITLE, LOC("$$$/LrMediaWiki/Bridge/Off=Switched off."), 'info')
 	end
 end)

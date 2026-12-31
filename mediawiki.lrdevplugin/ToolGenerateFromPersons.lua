@@ -49,6 +49,15 @@ LrFunctionContext.callWithContext('DescriptionFromPersonsDialog',
 
     local props = u.copyProps(prefs.generator,
                               LrBinding.makePropertyTable(context))
+    -- The check boxes next to the fields: only ticked fields are written.
+    -- They start ticked each time and are not stored.
+    for _, name in ipairs({'title', 'title_sans', 'description_en',
+                           'description_de', 'categories'}) do
+        if props[name .. '_change'] == nil then
+            props[name .. '_change'] = true
+        end
+    end
+
     local catalog = LrApplication.activeCatalog()
     local photos = catalog:getTargetPhotos()
     -- local photo = catalog:getTargetPhoto()
@@ -435,7 +444,7 @@ LrFunctionContext.callWithContext('DescriptionFromPersonsDialog',
                 -- if regionsList then u.log( regionsList )
                 -- u.log( tostring( xmpData:childAtIndex(xmpData:childCount() - 1):name() == "Regions" ));
 
-                catalog:withWriteAccessDo('Set Filename', function()
+                MediaWikiUtils.writeCatalog(catalog, 'Set Filename', function()
                     -- catalog:withPrivateWriteAccessDo('Set Filename', function()
 
                     local data = {
@@ -450,8 +459,11 @@ LrFunctionContext.callWithContext('DescriptionFromPersonsDialog',
                         cap = photo:getFormattedMetadata('caption') or ''
                     }
 
-                    local timestamp = photo:getRawMetadata('dateTimeOriginal') +
-                                          978307200 -- Unix epoch in Mac epoch time
+                    local timestamp = photo:getRawMetadata('dateTimeOriginal')
+                    -- nil for photos without a capture time
+                    if timestamp then
+                        timestamp = timestamp + 978307200 -- Unix epoch in Mac epoch time
+                    end
                     u.log("Timestamp: " .. tostring(timestamp))
                     if timestamp then
                         data.y = tostring(os.date('%Y', timestamp)) or ''
@@ -466,28 +478,33 @@ LrFunctionContext.callWithContext('DescriptionFromPersonsDialog',
                     });
 
                     des = '{{f}}'
+                    local writeTitle = props.title_sans_change
 
                     if titleNames ~= '' and (#regions < 6) and props.title then
                         data.p = titleNames;
                         des = props.title;
+                        writeTitle = props.title_change
                     elseif props.title_sans then
                         des = props.title_sans
                     end
 
                     des = u.renderMustache(des, data)
 
-                    photo:setRawMetadata('title', des);
-                    -- fname.preName is derived from the FILE NAME and must be
-                    -- treated as a literal, not as a pattern. Measured with
-                    -- real names: parentheses or a '-' make the pattern miss
-                    -- its own text (caption silently keeps the prefix), and a
-                    -- name ending in '%' raises "malformed pattern". preName
-                    -- may also be nil for names without digits; the resulting
-                    -- empty pattern leaves des unchanged.
-                    photo:setRawMetadata('caption', des:gsub(u.escapePattern(fname.preName), '')
-                                             :match('^%s*(.*%S)') or '');
+                    -- Title and caption belong together: both or neither.
+                    if writeTitle then
+                        photo:setRawMetadata('title', des);
+                        -- fname.preName is derived from the FILE NAME and must be
+                        -- treated as a literal, not as a pattern. Measured with
+                        -- real names: parentheses or a '-' make the pattern miss
+                        -- its own text (caption silently keeps the prefix), and a
+                        -- name ending in '%' raises "malformed pattern". preName
+                        -- may also be nil for names without digits; the resulting
+                        -- empty pattern leaves des unchanged.
+                        photo:setRawMetadata('caption', des:gsub(u.escapePattern(fname.preName), '')
+                                                 :match('^%s*(.*%S)') or '');
+                    end
 
-                    if props.description_de then
+                    if props.description_de and props.description_de_change then
 
                         data.p = u.getNames(regions, {
                             last = " und ",
@@ -502,7 +519,7 @@ LrFunctionContext.callWithContext('DescriptionFromPersonsDialog',
                                                    des)
                     end
 
-                    if props.description_en then
+                    if props.description_en and props.description_en_change then
 
                         -- caption
                         data.p = u.getNames(regions,
@@ -524,7 +541,7 @@ LrFunctionContext.callWithContext('DescriptionFromPersonsDialog',
                                                    des)
                     end
 
-                    if props.categories then
+                    if props.categories and props.categories_change then
                         data.p = u.getNames(regions, {
                             inter = "",
                             after = ";",

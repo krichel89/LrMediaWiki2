@@ -55,7 +55,7 @@ local POLL_SECONDS = 2
 -- closed without saving).
 local MAX_WAIT = 14400
 
-local TITLE = 'LrMediaWiki2 – SDC im Browser'
+local TITLE = LOC("$$$/LrMediaWiki/Editor/Title=LrMediaWiki2 – SDC in the browser")
 
 --------------------------------------------------------------------------------
 -- Downloads folder (file fallback only)
@@ -94,7 +94,7 @@ local function runFileRoute(catalog, photo, photoCount)
 	local downloads = getDownloadsFolder()
 	if not downloads then
 		LrDialogs.message(TITLE,
-			'Der Downloads-Ordner konnte nicht ermittelt werden.', 'critical')
+			LOC("$$$/LrMediaWiki/Editor/NoDownloads=The Downloads folder could not be determined."), 'critical')
 		return
 	end
 	local resultPath = LrPathUtils.child(downloads, RESULT_FILENAME)
@@ -112,7 +112,7 @@ local function runFileRoute(catalog, photo, photoCount)
 	local okEncode, jsonText = pcall(function() return json:encode(payload) end)
 	if not okEncode then
 		LrDialogs.message(TITLE,
-			'Die Daten des Fotos ließen sich nicht aufbereiten:\n' .. tostring(jsonText),
+			LOC("$$$/LrMediaWiki/Editor/PayloadFailed=The data of the photo could not be prepared:^n^1", tostring(jsonText)),
 			'critical')
 		return
 	end
@@ -120,7 +120,7 @@ local function runFileRoute(catalog, photo, photoCount)
 	local okTemplate, templateMod = pcall(function() return require 'SdcEditorTemplate' end)
 	if not okTemplate or type(templateMod) ~= 'table' or type(templateMod.html) ~= 'string' then
 		LrDialogs.message(TITLE,
-			'Die Editorseite (SdcEditorTemplate.lua) fehlt oder lässt sich nicht laden.',
+			LOC "$$$/LrMediaWiki/Editor/PageMissing=The editor page (SdcEditorTemplate.lua) is missing or cannot be loaded.",
 			'critical')
 		return
 	end
@@ -139,7 +139,7 @@ local function runFileRoute(catalog, photo, photoCount)
 	end)
 	if not okWrite then
 		LrDialogs.message(TITLE,
-			'Die Editorseite ließ sich nicht anlegen:\n' .. tostring(writeErr), 'critical')
+			LOC("$$$/LrMediaWiki/Editor/PageNotWritten=The editor page could not be written: ^1", tostring(writeErr)), 'critical')
 		return
 	end
 	MediaWikiUtils.trace('SDC web editor: page written to ' .. pagePath)
@@ -178,8 +178,7 @@ local function runFileRoute(catalog, photo, photoCount)
 				local okDecode, result = pcall(function() return json:decode(content) end)
 				if not okDecode or type(result) ~= 'table' then
 					LrDialogs.message(TITLE,
-						'Die heruntergeladene Datei war kein gültiges JSON. '
-						.. 'Es wurde nichts geändert.', 'critical')
+						LOC("$$$/LrMediaWiki/Editor/BadFile=The downloaded file was not valid JSON. Nothing was changed."), 'critical')
 					MediaWikiUtils.trace('SDC web editor: invalid JSON, '
 						.. tostring(#content) .. ' bytes')
 					break
@@ -194,21 +193,20 @@ local function runFileRoute(catalog, photo, photoCount)
 						.. tostring(result.photoCount) .. ' -> '
 						.. tostring(nowCount) .. ') – not applied')
 					LrDialogs.message(TITLE,
-						'Beim Öffnen des Editors waren '
-						.. tostring(result.photoCount) .. ' Fotos markiert, '
-						.. 'jetzt sind es ' .. tostring(nowCount)
-						.. '. Es wurde nichts geändert.', 'warning')
+						LOC("$$$/LrMediaWiki/Editor/SelectionChanged=^1 photos were selected when the editor was opened, now it is ^2. Nothing was changed.^n^nPlease restore the selection and save again – or clear the box “to all selected photos”.", 
+							tostring(result.photoCount), tostring(nowCount)), 'warning')
 					break
 				end
 				local written = MediaWikiSdcData.applyResult(catalog,
 					scope == 'all' and targets or photo, result)
 				MediaWikiUtils.trace('SDC web editor: applied to '
 					.. tostring(written) .. ' photo(s) from downloaded file')
-				local wo = written and written > 1
-					and ('Auf ' .. tostring(written) .. ' Fotos übernommen: ')
-					or 'Übernommen: '
-				LrDialogs.message(TITLE,
-					wo .. MediaWikiSdcData.describeResult(result), 'info')
+				local text = LOC("$$$/LrMediaWiki/Editor/AppliedOne=SDC applied. ^1", MediaWikiSdcData.describeResult(result))
+				if written and written > 1 then
+					text = LOC("$$$/LrMediaWiki/Editor/AppliedMany=SDC applied to ^1 photos. ^2", tostring(written), 
+						MediaWikiSdcData.describeResult(result))
+				end
+				LrDialogs.message(TITLE, text, 'info')
 				break
 			end
 		end
@@ -231,7 +229,7 @@ LrFunctionContext.callWithContext('lrMediaWikiSdcWeb', function(context)
 	local catalog = LrApplication.activeCatalog()
 	local photo = catalog:getTargetPhoto()
 	if not photo then
-		LrDialogs.message(TITLE, 'Kein Foto ausgewählt.', 'info')
+		LrDialogs.message(TITLE, LOC("$$$/LrMediaWiki/Editor/NoPhoto=No photo selected."), 'info')
 		return
 	end
 	local targets = catalog:getTargetPhotos()
@@ -253,9 +251,8 @@ LrFunctionContext.callWithContext('lrMediaWikiSdcWeb', function(context)
 		-- Starting failed. Say why, then carry on with the file route
 		-- rather than leaving the user with nothing.
 		LrDialogs.message(TITLE,
-			'Die Hintergrund-App ließ sich nicht starten, daher wird der '
-			.. 'Dateiweg benutzt.\n\n'
-			.. tostring(MediaWikiSdcBridge.lastError or 'Grund unbekannt.'),
+			LOC("$$$/LrMediaWiki/Bridge/FallbackFile=The background app could not be started, so the file route is used.^n^n^1", 
+				tostring(MediaWikiSdcBridge.lastError or '?')),
 			'warning')
 	end
 

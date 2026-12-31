@@ -25,7 +25,7 @@ local data = LrTasks.startAsyncTask(function()
     local data = ''
     u.log(metadataProvider.title);
 
-    catalog:withWriteAccessDo('Get MetaData', function()
+    MediaWikiUtils.writeCatalog(catalog, 'Get MetaData', function()
     
         for key,photo in pairs(photos) do 
 

@@ -213,14 +213,14 @@ end
 -- `now` is passed in so this stays pure and testable.
 local function tokenFromResponse(decoded, now)
 	if type(decoded) ~= 'table' then
-		return nil, 'Antwort des Servers war kein gültiges JSON.'
+		return nil, LOC("$$$/LrMediaWiki/OAuth/NoJson=The answer of the server was not valid JSON.")
 	end
 	if decoded.error then
 		local msg = decoded.error_description or decoded.message or decoded.error
 		return nil, tostring(msg)
 	end
 	if type(decoded.access_token) ~= 'string' or decoded.access_token == '' then
-		return nil, 'Antwort enthielt kein access_token.'
+		return nil, LOC("$$$/LrMediaWiki/OAuth/NoToken=The answer contained no access token.")
 	end
 	local lifetime = tonumber(decoded.expires_in) or 14400
 	return {
@@ -400,11 +400,11 @@ local function postForm(url, fields)
 	local resultBody, resultHeaders = LrHttp.post(url, body, headers)
 	local status = resultHeaders and resultHeaders.status or nil
 	if not status then
-		return nil, 'Keine Netzwerkverbindung zum OAuth-Dienst.'
+		return nil, LOC("$$$/LrMediaWiki/OAuth/NoNetwork=No network connection to the login service.")
 	end
 	local ok, decoded = pcall(function() return JSON:decode(resultBody) end)
 	if not ok or type(decoded) ~= 'table' then
-		return nil, 'HTTP ' .. tostring(status) .. ': Antwort war kein gültiges JSON.'
+		return nil, LOC("$$$/LrMediaWiki/OAuth/HttpNoJson=HTTP ^1: the answer was not valid JSON.", tostring(status))
 	end
 	return decoded, nil, status
 end

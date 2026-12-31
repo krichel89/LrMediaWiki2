@@ -18,6 +18,7 @@ local LrLogger = import 'LrLogger'
 local LrPasswords = import 'LrPasswords'
 local LrPrefs = import 'LrPrefs'
 local LrDate = import 'LrDate'
+local LrErrors = import 'LrErrors'
 
 local Info = require 'Info'
 
@@ -330,6 +331,20 @@ end
 
 MediaWikiUtils.trace = function(message)
 	myLogger:trace(message)
+end
+
+-- Every catalog write goes through here. Without a timeout
+-- withWriteAccessDo throws at once if another task is writing; with one it
+-- waits and returns 'aborted' if the time ran out and func was NOT run.
+-- PAUSING: never inside a plain pcall, and never nested.
+MediaWikiUtils.CATALOG_TIMEOUT = 30 -- seconds
+MediaWikiUtils.writeCatalog = function(catalog, actionName, func)
+	local state = catalog:withWriteAccessDo(actionName, func,
+		{ timeout = MediaWikiUtils.CATALOG_TIMEOUT })
+	if state == 'aborted' then
+		LrErrors.throwUserError(LOC("$$$/LrMediaWiki/Catalog/Busy=The Lightroom catalog was busy for ^1 seconds, nothing was written (^2). Please try again.",
+			tostring(MediaWikiUtils.CATALOG_TIMEOUT), tostring(actionName)))
+	end
 end
 
 MediaWikiUtils.tracef = function(format, message)
