@@ -50,7 +50,10 @@ permissions:
 
 jobs:
   release:
-    runs-on: macos-latest
+    # Intel on purpose: macos-latest is arm64, and GitHub had no free arm64
+    # runner for two attempts in a row (01.01.2027, job cancelled after 15
+    # minutes). The result is the same - Go cross-compiles both slices.
+    runs-on: macos-15-intel
     # Apples Warteschlange hat bei Cammello einmal rund fuenfeinhalb Stunden
     # gebraucht. Der Standard waere 360 Minuten; die Notarisierung unten gibt
     # nach 4 Stunden auf, damit der Lauf davor noch zu Ende kommt.
